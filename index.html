@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1118.2">
+<html lang="zh-CN" data-ver="2026.1118.3">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4054,53 +4054,101 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
   }
 
   /* ---------- 贴合压实: 消除列间竖缝 ----------
-     按从里到外、从下到上顺序逐箱向 -y / -x / -z 滑动(5cm步进), 全碰撞+支撑校验。
+     同一摞(上下箱对齐≥85%)作为整体单元滑动, 柱内不产生错层歪斜;
      分散的窄竖缝被合并为门口一块完整空区, 箱子彼此紧贴(运输不晃动), 且为后续回填腾出可用空间。 */
   function compactPass(c, cont) {
     var L = cont ? cont.L : 1195, W = cont ? cont.W : 235, H = cont ? cont.H : 265;
     var boxes = c.boxes;
-    var order = boxes.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x) || (a.z - b.z) || 0; });
     function overlap(o, t) {
       return o.x < t.x + t.l - 0.5 && o.x + o.l > t.x + 0.5 &&
         o.y < t.y + t.w - 0.5 && o.y + o.w > t.y + 0.5 &&
         o.z < t.z + t.h - 0.5 && o.z + o.h > t.z + 0.5;
     }
-    function trySlide(b, axis, delta) {
-      var t = { x: b.x, y: b.y, z: b.z, l: b.l, w: b.w, h: b.h };
-      t[axis] += delta;
-      if (t[axis] < -0.01) return false;
-      for (var i = 0; i < boxes.length; i++) {
-        if (boxes[i] === b) continue;
-        if (overlap(boxes[i], t)) return false;
+    // 1) 构建滑动单元: 按z从下往上, 箱归入"正下方对其支撑最强的箱"所在单元(足迹重叠≥85%)
+    var byZ = boxes.slice().sort(function (a, b) { return a.z - b.z; });
+    var unitOf = new Map();
+    byZ.forEach(function (b) {
+      var bestSup = null, bestA = 0;
+      boxes.forEach(function (o) {
+        if (o === b || Math.abs(o.z + o.h - b.z) > 0.05) return;
+        var ox = Math.max(0, Math.min(b.x + b.l, o.x + o.l) - Math.max(b.x, o.x));
+        var oy = Math.max(0, Math.min(b.y + b.w, o.y + o.w) - Math.max(b.y, o.y));
+        var a = ox * oy;
+        if (a > bestA) { bestA = a; bestSup = o; }
+      });
+      if (bestSup && bestA >= 0.85 * b.l * b.w && unitOf.has(bestSup)) {
+        var arr2 = unitOf.get(bestSup);
+        arr2.push(b);
+        unitOf.set(b, arr2);
+      } else {
+        unitOf.set(b, [b]);
       }
-      // 临时应用, 校验自身支撑 + 上方依赖箱支撑不被破坏
-      var keep = b[axis];
-      b[axis] = Math.round(t[axis] * 10) / 10;
-      var ok2 = true;
-      if (b.z > 0.01 && !isSupported(b, boxes)) ok2 = false;
-      if (ok2) {
+    });
+    // 合并到单元列表(去重)
+    var units = [];
+    unitOf.forEach(function (arr) {
+      if (units.indexOf(arr) < 0) units.push(arr);
+    });
+    function footXY(members) { // 单元包围盒
+      var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      members.forEach(function (b) {
+        x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
+        x1 = Math.max(x1, b.x + b.l); y1 = Math.max(y1, b.y + b.w);
+      });
+      return { x: x0, y: y0, l: x1 - x0, w: y1 - y0 };
+    }
+    // 2) 单元整体滑动: -y → -x → -z, 碰撞按单元所有箱校验, 支撑校验单元底箱+外部依赖箱
+    var unitOrder = units.slice().sort(function (A, B) {
+      var fa = footXY(A), fb = footXY(B);
+      return (fa.y - fb.y) || (fa.x - fb.x) || (A[0].z - B[0].z);
+    });
+    function trySlideUnit(members, axis, delta) {
+      for (var i = 0; i < members.length; i++) {
+        var t = { x: members[i].x, y: members[i].y, z: members[i].z, l: members[i].l, w: members[i].w, h: members[i].h };
+        t[axis] += delta;
+        if (t[axis] < -0.01) return false;
         for (var j = 0; j < boxes.length; j++) {
-          var dp = boxes[j];
-          if (dp === b || dp.z <= b.z + b.h - 0.05) continue;
-          if (Math.abs(dp.z - (b.z + b.h)) < 0.05 &&
-            dp.x < t.x + t.l + 0.01 && dp.x + dp.l > t.x - 0.01 &&
-            dp.y < t.y + t.w + 0.01 && dp.y + dp.w > t.y - 0.01) {
-            if (!isSupported(dp, boxes)) { ok2 = false; break; }
+          if (members.indexOf(boxes[j]) >= 0) continue;
+          if (overlap(boxes[j], t)) return false;
+        }
+      }
+      // 临时应用
+      var keeps = members.map(function (b) { return b[axis]; });
+      members.forEach(function (b) { b[axis] = Math.round((b[axis] + delta) * 10) / 10; });
+      var ok = true;
+      // 单元每箱自身支撑(含单元内部互撑)
+      for (var k = 0; k < members.length && ok; k++) {
+        if (members[k].z > 0.01 && !isSupported(members[k], boxes)) ok = false;
+      }
+      // 外部依赖箱(叠在单元顶上的非单元箱)支撑不被破坏
+      if (ok) {
+        var fz = Math.max.apply(null, members.map(function (b) { return b.z + b.h; }));
+        var fx0 = Math.min.apply(null, members.map(function (b) { return b.x; }));
+        var fx1 = Math.max.apply(null, members.map(function (b) { return b.x + b.l; }));
+        var fy0 = Math.min.apply(null, members.map(function (b) { return b.y; }));
+        var fy1 = Math.max.apply(null, members.map(function (b) { return b.y + b.w; }));
+        for (var m = 0; m < boxes.length && ok; m++) {
+          var dp = boxes[m];
+          if (members.indexOf(dp) >= 0) continue;
+          if (Math.abs(dp.z - fz) < 0.05 &&
+            dp.x < fx1 + 0.01 && dp.x + dp.l > fx0 - 0.01 &&
+            dp.y < fy1 + 0.01 && dp.y + dp.w > fy0 - 0.01) {
+            if (!isSupported(dp, boxes)) ok = false;
           }
         }
       }
-      if (!ok2) { b[axis] = keep; return false; }
+      if (!ok) { members.forEach(function (b, bi2) { b[axis] = keeps[bi2]; }); return false; }
       return true;
     }
-    // 多轮压实直到稳定: 每轮先按 -y 再 -x 再 -z 下沉(顺序: 里侧、底层优先)
     for (var round = 0; round < 4; round++) {
       var moved = false;
-      for (var k = 0; k < order.length; k++) {
-        var b = order[k];
-        while (trySlide(b, 'y', -1)) { moved = true; }
-        while (trySlide(b, 'x', -1)) { moved = true; }
+      for (var u = 0; u < unitOrder.length; u++) {
+        var mem = unitOrder[u];
+        var minZ = Math.min.apply(null, mem.map(function (b) { return b.z; }));
+        while (trySlideUnit(mem, 'y', -1)) { moved = true; }
+        while (trySlideUnit(mem, 'x', -1)) { moved = true; }
         var tries = 0;
-        while (b.z > 0.01 && tries++ < 600 && trySlide(b, 'z', -1)) { moved = true; }
+        while (minZ > 0.01 && tries++ < 600 && trySlideUnit(mem, 'z', -1)) { moved = true; minZ--; }
       }
       if (!moved) break;
     }
