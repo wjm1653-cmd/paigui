@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.1">
+<html lang="zh-CN" data-ver="2026.1202.2">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6505,7 +6505,7 @@ function loadShareData(d) {
       c.boxes.forEach(function (b) { cnt2[b.g] = (cnt2[b.g] || 0) + 1; });
       var kill2 = {};
       Object.keys(cnt2).map(Number).forEach(function (gid) {
-        if (cnt2[gid] <= 5 && S.groups[gid] && S.groups[gid].qty > 5) kill2[gid] = 1;
+        if (cnt2[gid] <= 2 && S.groups[gid] && S.groups[gid].qty > 5) kill2[gid] = 1;
       });
       if (!Object.keys(kill2).length) return;
       c.boxes = c.boxes.filter(function (b) {
