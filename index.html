@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.6">
+<html lang="zh-CN" data-ver="2026.1202.7">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6641,6 +6641,16 @@ function exportExcel() {
   var COLW = [13.9, 8.9, 26.2, 6.9, 8.9, 8.9, 8.9, 8.9, 8.9, 9.7, 8.9, 8.9, 8.9, 16.2, 15.3, 27.5, 13.5, 8.9, 15.1, 10.6, 9.4];
   // 从原始订单行找列索引
   var rows = S.rows || [];
+  if ((!rows.length) && S.groups && S.groups.length) {
+    // 分享链接视图: 没有源表, 用方案数据合成导出行(子SKU=源表数量)
+    rows = [[], [], ['', 'Specification\n描述', 'SKU', '毛重', '净重', '包装尺寸', '', '', '包装内数量', '单箱体积', '椅子数量', '箱数']];
+    S.groups.forEach(function (g) {
+      (g.skus || []).forEach(function (x) {
+        rows.push(['', g.spu, x.sku, '', '', g.l, g.w, g.h, '', '', '', x.qty]);
+      });
+    });
+    S.det = { headerRow: 2, skuCol: 2, dimCol: 5, qtyCol: 11 };
+  }
   var hRow = (S.det && S.det.headerRow != null) ? S.det.headerRow : guessHeaderRow(rows);
   var hdr = rows[hRow] || [];
   function findCol(re) {
