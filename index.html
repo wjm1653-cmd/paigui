@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.10">
+<html lang="zh-CN" data-ver="2026.1202.11">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6452,8 +6452,39 @@ function buildShareData() {
     g: S.groups.map(function (g) { return { s: g.spu, d: [g.l, g.w, g.h], k: g.skus.map(function (x) { return [x.sku, x.qty]; }) }; }),
     ct: ct,
     u: (S.result.unplaced || []).map(function (u) { return [u.id, u.qty]; }),
-    ul: (S.result.unplaced || []).map(function (u) { return u.spu; })
+    ul: (S.result.unplaced || []).map(function (u) { return u.spu; }),
+    meta: buildShareMeta()
   };
+}
+/* 源表SKU信息带入分享链接: 导出Excel时填满毛重/净重/规格/价格等列 */
+function buildShareMeta() {
+  try {
+    var rows = S.rows || [];
+    var det = S.det || PackLib.detectColumns(rows) || {};
+    if (det.headerRow == null) return undefined;
+    var hdr = rows[det.headerRow] || [];
+    function findCol2(re) {
+      for (var j = 0; j < hdr.length; j++) {
+        var s2 = String(hdr[j] == null ? '' : hdr[j]).replace(/\s+/g, '');
+        if (re.test(s2)) return j;
+      }
+      return -1;
+    }
+    var cImg = findCol2(/^图片/), cSpec = findCol2(/^Specification|^描述/), cGross = findCol2(/^毛重/), cNet = findCol2(/^净重/),
+      cPkgN = findCol2(/^包装内数量/), cChair = findCol2(/^椅子数量/), cPrice = findCol2(/^单箱价格/),
+      cSeat = findCol2(/^Seatcolor|^坐垫/), cFab = findCol2(/^Fabriccode|^面料/), cFrame = findCol2(/^Framecolor|^钢架/), cPlas = findCol2(/^Plasticside|^塑料脚/);
+    var meta = {};
+    for (var i = det.headerRow + 1; i < rows.length; i++) {
+      var rr = rows[i] || [];
+      var sku = rr[det.skuCol];
+      if (sku == null || String(sku).trim() === '') continue;
+      sku = String(sku).trim();
+      if (/合计|总计|小计/.test(sku)) continue;
+      var get = function (c) { return c >= 0 && rr[c] != null ? rr[c] : ''; };
+      meta[sku] = [get(cImg), get(cSpec), get(cGross), get(cNet), get(cPkgN), get(cChair), get(cPrice), get(cSeat), get(cFab), get(cFrame), get(cPlas)];
+    }
+    return Object.keys(meta).length ? meta : undefined;
+  } catch (e) { return undefined; }
 }
 function decodeBoxesV2(flat, groups) {
   var boxes = [], prevX = 0, i = 0;
@@ -6493,6 +6524,7 @@ function shareUrl() {
 }
 function loadShareData(d) {
   S.cont = { L: d.c.L, W: d.c.W, H: d.c.H };
+  S.shareMeta = d.meta || null; // 源表SKU信息(导出Excel填充用)
   $('dimL').value = d.c.L; $('dimW').value = d.c.W; $('dimH').value = d.c.H;
   S.orderName = d.n || '分享的排柜方案';
   S.groups = d.g.map(function (g, i) {
@@ -6650,13 +6682,18 @@ function exportExcel() {
   // 从原始订单行找列索引
   var rows = S.rows || [];
   if ((!rows.length) && S.groups && S.groups.length) {
-    // 分享链接视图: 没有源表, 用方案数据合成导出行(子SKU=源表数量)
+    // 分享链接视图: 没有源表, 用方案数据+链接内源表信息(meta)合成导出行, 按SKU排序
     rows = [[], [], ['', 'Specification\n描述', 'SKU', '毛重', '净重', '包装尺寸', '', '', '包装内数量', '单箱体积', '椅子数量', '箱数']];
+    var srt = [];
     S.groups.forEach(function (g) {
       (g.skus || []).forEach(function (x) {
-        rows.push(['', g.spu, x.sku, '', '', g.l, g.w, g.h, '', '', '', x.qty]);
+        var m = (S.shareMeta && S.shareMeta[x.sku]) || [];
+        // meta: [图片,规格,毛重,净重,包装内数量,椅子数量,单箱价格,坐垫,面料,钢架,塑料脚]
+        srt.push([m[0] || '', m[1] || '', x.sku, m[2] || '', m[3] || '', g.l, g.w, g.h, m[4] || '', '', m[5] || '', x.qty, m[6] || '', '', m[7] || '', m[8] || '', m[9] || '', m[10] || '']);
       });
     });
+    srt.sort(function (a, b) { return String(a[2]).localeCompare(String(b[2]), 'zh'); });
+    rows = rows.concat(srt);
     S.det = { headerRow: 2, skuCol: 2, dimCol: 5, qtyCol: 11 };
   }
   var hRow = (S.det && S.det.headerRow != null) ? S.det.headerRow : guessHeaderRow(rows);
