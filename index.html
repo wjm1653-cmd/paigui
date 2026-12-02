@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.2">
+<html lang="zh-CN" data-ver="2026.1202.3">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4590,7 +4590,7 @@ function packTriplets(nSub) {
       })();
     }
     var guard = 0;
-    while (guard++ < 15) {
+    while (guard++ < 6) {
       var placed2 = false;
       var f2 = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
       r.boxes.forEach(function (b) { f2 = PackLib.clipFree(f2, [b]); });
@@ -4616,7 +4616,7 @@ function packTriplets(nSub) {
   function packSub(s) {
     var gs = groups.filter(function (g) { return alloc[s][g.id] > 0; }).map(function (g) { return { id: g.id, l: g.l, w: g.w, h: g.h, qty: alloc[s][g.id], spu: g.spu }; });
     var best = packSubOnce(gs);
-    for (var seed = 1; seed <= 6 && best.un > 0; seed++) {
+    for (var seed = 1; seed <= 2 && best.un > 0; seed++) {
       var rnd = mulberry(s * 97 + seed);
       var sh = gs.slice(); sh.sort(function () { return rnd() - 0.5; });
       var r2 = packSubOnce(sh);
@@ -4630,7 +4630,7 @@ function packTriplets(nSub) {
   function placedAllFn() {
     return results.map(function (rr) { var p = {}; rr.r.boxes.forEach(function (b) { p[b.g] = (p[b.g] || 0) + 1; }); return p; });
   }
-  for (var mv = 0; mv < 20; mv++) {
+  for (var mv = 0; mv < 8; mv++) {
     var badIdx = -1;
     for (var i3 = 0; i3 < nSub; i3++) if (results[i3].un > 0 && (badIdx < 0 || results[i3].un > results[badIdx].un)) badIdx = i3;
     if (badIdx < 0) break;
@@ -4681,11 +4681,11 @@ function packTriplets(nSub) {
   poolFill();
   // 6) 交换再平衡(随机换1箱不同组)
   var rnd2 = mulberry(20261203);
-  for (var sw = 0; sw < 20; sw++) {
+  for (var sw = 0; sw < 6; sw++) {
     var totUn0 = results.reduce(function (t, r) { return t + r.un; }, 0);
     var totV0 = results.reduce(function (t, r) { return t + r.vol; }, 0);
     var improved = false;
-    for (var att = 0; att < 6 && !improved; att++) {
+    for (var att = 0; att < 2 && !improved; att++) {
       var s1 = Math.floor(rnd2() * nSub), s2 = Math.floor(rnd2() * nSub);
       if (s1 === s2) continue;
       var g1s = groups.filter(function (g) { return (alloc[s1][g.id] || 0) > 0 && !PRIO.some(function (p) { return g.spu.indexOf(p) === 0; }); });
