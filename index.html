@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.7">
+<html lang="zh-CN" data-ver="2026.1202.8">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -334,6 +334,7 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
       </div>
       <div class="dim-row" style="margin-top:8px">
         <label style="flex:2">📦 单柜体积上限(m³)<input type="number" id="capVol" value="69.5" min="1" max="200" step="0.1"></label>
+        <label style="flex:2">➕ 加塞上限(单SKU每柜)<input type="number" id="extraCap" value="6" min="1" max="99" placeholder="不限"><span style="font-size:10px;color:var(--dim)">建议会显示能塞的最大箱数, 超过此数按此数建议; 填大=不限</span></label>
         <label style="flex:2;margin-top:6px">🎯 装不下优先剩①<input type="text" id="sacSku1" placeholder="第1优先剩SKU" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
         <label style="flex:2">🎯 优先剩②<input type="text" id="sacSku2" placeholder="第2优先(①不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
         <label style="flex:2">🎯 优先剩③<input type="text" id="sacSku3" placeholder="第3优先(②不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
@@ -5272,6 +5273,13 @@ function processResult() {
               }
             });
             if (!plS.length) return;
+            // 加塞上限(用户可填): 单SKU每柜最多建议箱数, 超出截断; 建议列表同时显示"最多可塞N箱"
+            var exCapEl2 = $('extraCap');
+            var exCap2 = exCapEl2 ? parseInt(exCapEl2.value, 10) : 0;
+            if (exCap2 > 0 && plS.length > exCap2) {
+              g._maxExtra = plS.length;
+              plS = plS.slice(0, exCap2);
+            }
             // 规则: 本柜没有该SKU时, ≤5箱的零散加塞不建议(避免引新SKU零头)
             var exN0 = 0;
             c.boxes.forEach(function (b) { if (b.g === g.id) exN0++; });
