@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.4">
+<html lang="zh-CN" data-ver="2026.1202.5">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4532,7 +4532,7 @@ var sacListBackfill = null;
 var bestLvRef = null;
 /* 每3柜SKU数量一致(临时需求): 拆成 nSub 个子单各复制3份, 每3柜一模一样(同组内允许≤5箱差异)
    B24139/B25015 尽量集中第1组; 整组分配→多顺序试排→挪箱/交换再平衡→池灌装→余数散塞 */
-function packTriplets(nSub) {
+function packTripletsAsync(nSub, prog, done) {
   var L = S.cont.L, W = S.cont.W, H = S.cont.H, CONT = { L: L, W: W, H: H };
   var capVol = S.capVol != null ? S.capVol : 69.5;
   var CAP = capVol * 1e6;
@@ -4543,51 +4543,13 @@ function packTriplets(nSub) {
   var TARGET = totalV / (nSub * 3);
   var alloc = [];
   for (var i0 = 0; i0 < nSub; i0++) alloc.push({});
-  // 1) 优先SKU整组给子单0, 每柜qty/3
-  groups.forEach(function (g) {
-    if (PRIO.some(function (p) { return g.spu === p || g.spu.indexOf(p) === 0; })) {
-      alloc[0][g.id] = Math.floor(g.qty / 3);
-    }
-  });
-  // 2) 整组优先(装得下的大小组整给SKU最少的子单), 超大组按箱贪心
-  var gotV = alloc.map(function (a) {
-    return groups.reduce(function (t, g) { return t + (a[g.id] || 0) * gv(g) / g.qty; }, 0);
-  });
-  groups.slice().sort(function (a, b) { return gv(b) - gv(a); }).forEach(function (g) {
-    var N3 = Math.floor(g.qty / 3) - (alloc[0][g.id] || 0);
-    var v3 = N3 * gv(g) / g.qty;
-    if (v3 <= TARGET * 0.75) {
-      var cands = [];
-      for (var c1 = 0; c1 < nSub; c1++) if (TARGET - gotV[c1] >= v3 - 0.3) cands.push(c1);
-      if (!cands.length) for (var c2 = 0; c2 < nSub; c2++) cands.push(c2);
-      var s = cands[0];
-      cands.forEach(function (s2) {
-        var nS = Object.keys(alloc[s2]).filter(function (k) { return alloc[s2][k] > 0; }).length;
-        var nBest = Object.keys(alloc[s]).filter(function (k) { return alloc[s][k] > 0; }).length;
-        if (nS < nBest || (nS === nBest && TARGET - gotV[s2] > TARGET - gotV[s])) s = s2;
-      });
-      alloc[s][g.id] = (alloc[s][g.id] || 0) + N3;
-      gotV[s] += v3;
-      return;
-    }
-    for (var n = 0; n < N3; n++) {
-      var s3 = 0;
-      for (var i2 = 1; i2 < nSub; i2++) if (gotV[i2] < gotV[s3]) s3 = i2;
-      alloc[s3][g.id] = (alloc[s3][g.id] || 0) + 1;
-      gotV[s3] += gv(g) / g.qty;
-    }
-  });
-  // 3) 排柜: 单次(试排+悬空修复+迭代回填)
+  var results = [];
   function packSubOnce(gs) {
     var r = PackLib.packContainerBest(CONT, gs, { volumeCap: capVol });
     for (var rp = 0; rp < 6; rp++) {
-      var bad = r.boxes.filter(function (b) { return !PackLib.isSupported(b, r.boxes); });
-      if (!bad.length) break;
-      (function () {
-        var keep = r.boxes;
-        var good = keep.filter(function (b) { return PackLib.isSupported(b, keep); });
-        r.boxes = good;
-      })();
+      var badL = r.boxes.filter(function (b) { return !PackLib.isSupported(b, r.boxes); });
+      if (!badL.length) break;
+      r.boxes = r.boxes.filter(function (b) { return PackLib.isSupported(b, r.boxes); });
     }
     var guard = 0;
     while (guard++ < 10) {
@@ -4616,7 +4578,7 @@ function packTriplets(nSub) {
   function packSub(s) {
     var gs = groups.filter(function (g) { return alloc[s][g.id] > 0; }).map(function (g) { return { id: g.id, l: g.l, w: g.w, h: g.h, qty: alloc[s][g.id], spu: g.spu }; });
     var best = packSubOnce(gs);
-    for (var seed = 1; seed <= 3 && best.un > 0; seed++) {
+    for (var seed = 1; seed <= 4 && best.un > 0; seed++) {
       var rnd = mulberry(s * 97 + seed);
       var sh = gs.slice(); sh.sort(function () { return rnd() - 0.5; });
       var r2 = packSubOnce(sh);
@@ -4624,68 +4586,99 @@ function packTriplets(nSub) {
     }
     return best;
   }
-  var results = [];
-  for (var s0 = 0; s0 < nSub; s0++) results.push(packSub(s0));
-  // 4) 挪箱再平衡(子单间)
   function placedAllFn() {
     return results.map(function (rr) { var p = {}; rr.r.boxes.forEach(function (b) { p[b.g] = (p[b.g] || 0) + 1; }); return p; });
   }
-  for (var mv = 0; mv < 12; mv++) {
-    var badIdx = -1;
-    for (var i3 = 0; i3 < nSub; i3++) if (results[i3].un > 0 && (badIdx < 0 || results[i3].un > results[badIdx].un)) badIdx = i3;
-    if (badIdx < 0) break;
-    var pB = {}; results[badIdx].r.boxes.forEach(function (b) { pB[b.g] = (pB[b.g] || 0) + 1; });
-    var moved = false;
-    var shortGs = results[badIdx].gs.filter(function (g) { return g.qty - (pB[g.id] || 0) > 0; });
-    for (var si = 0; si < shortGs.length && !moved; si++) {
-      var g4 = shortGs[si];
-      for (var sj = 0; sj < nSub; sj++) {
-        if (sj === badIdx) continue;
-        alloc[badIdx][g4.id]--; alloc[sj][g4.id] = (alloc[sj][g4.id] || 0) + 1;
-        var nb = packSub(badIdx), ns2 = packSub(sj);
-        if (nb.un + ns2.un < results[badIdx].un + results[sj].un) {
-          results[badIdx] = nb; results[sj] = ns2; moved = true; break;
+  // ---- 分步执行: 每步之间让出主线程, 界面实时刷新进度 ----
+  var steps = [], labels = [];
+  steps.push(function () { // 分配
+    groups.forEach(function (g) {
+      if (PRIO.some(function (p) { return g.spu === p || g.spu.indexOf(p) === 0; })) alloc[0][g.id] = Math.floor(g.qty / 3);
+    });
+    var gotV = alloc.map(function (a) { return groups.reduce(function (t, g) { return t + (a[g.id] || 0) * gv(g) / g.qty; }, 0); });
+    groups.slice().sort(function (a, b) { return gv(b) - gv(a); }).forEach(function (g) {
+      var N3 = Math.floor(g.qty / 3) - (alloc[0][g.id] || 0);
+      var v3 = N3 * gv(g) / g.qty;
+      if (v3 <= TARGET * 0.75) {
+        var cands = [];
+        for (var c1 = 0; c1 < nSub; c1++) if (TARGET - gotV[c1] >= v3 - 0.3) cands.push(c1);
+        if (!cands.length) for (var c2 = 0; c2 < nSub; c2++) cands.push(c2);
+        var s = cands[0];
+        cands.forEach(function (s2) {
+          var nS = Object.keys(alloc[s2]).filter(function (k) { return alloc[s2][k] > 0; }).length;
+          var nBest = Object.keys(alloc[s]).filter(function (k) { return alloc[s][k] > 0; }).length;
+          if (nS < nBest || (nS === nBest && TARGET - gotV[s2] > TARGET - gotV[s])) s = s2;
+        });
+        alloc[s][g.id] = (alloc[s][g.id] || 0) + N3;
+        gotV[s] += v3;
+        return;
+      }
+      for (var n = 0; n < N3; n++) {
+        var s3 = 0;
+        for (var i2 = 1; i2 < nSub; i2++) if (gotV[i2] < gotV[s3]) s3 = i2;
+        alloc[s3][g.id] = (alloc[s3][g.id] || 0) + 1;
+        gotV[s3] += gv(g) / g.qty;
+      }
+    });
+  });
+  labels.push('拆分SKU分配');
+  for (var sp = 0; sp < nSub; sp++) {
+    (function (sx) {
+      steps.push(function () { results[sx] = packSub(sx); });
+      labels.push('试排子单' + 'ABCDEFGH'[sx] + '(' + (sx + 1) + '/' + nSub + ')');
+    })(sp);
+  }
+  // 挪箱再平衡
+  for (var mv = 0; mv < 16; mv++) {
+    steps.push(function () {
+      var badIdx = -1;
+      for (var i3 = 0; i3 < nSub; i3++) if (results[i3].un > 0 && (badIdx < 0 || results[i3].un > results[badIdx].un)) badIdx = i3;
+      if (badIdx < 0) return;
+      var pB = {}; results[badIdx].r.boxes.forEach(function (b) { pB[b.g] = (pB[b.g] || 0) + 1; });
+      var shortGs = results[badIdx].gs.filter(function (g) { return g.qty - (pB[g.id] || 0) > 0; });
+      for (var si = 0; si < shortGs.length; si++) {
+        var g4 = shortGs[si];
+        for (var sj = 0; sj < nSub; sj++) {
+          if (sj === badIdx) continue;
+          alloc[badIdx][g4.id]--; alloc[sj][g4.id] = (alloc[sj][g4.id] || 0) + 1;
+          var nb = packSub(badIdx), ns2 = packSub(sj);
+          if (nb.un + ns2.un < results[badIdx].un + results[sj].un) { results[badIdx] = nb; results[sj] = ns2; return; }
+          alloc[badIdx][g4.id]++; alloc[sj][g4.id]--;
         }
-        alloc[badIdx][g4.id]++; alloc[sj][g4.id]--;
+      }
+    });
+    labels.push('挪箱均衡');
+  }
+  // 池灌装
+  function poolFillStep() {
+    var pAll = placedAllFn();
+    var cand = groups.filter(function (g) {
+      var placedT = 0;
+      for (var ps = 0; ps < nSub; ps++) placedT += 3 * (pAll[ps][g.id] || 0);
+      return g.qty - placedT >= 3;
+    });
+    if (!cand.length) return;
+    for (var ci = 0; ci < cand.length; ci++) {
+      var g5 = cand[ci];
+      var subs = [];
+      for (var ss = 0; ss < nSub; ss++) subs.push(ss);
+      subs.sort(function (a, b) { return results[a].vol - results[b].vol; });
+      for (var sk = 0; sk < subs.length; sk++) {
+        var s5 = subs[sk];
+        alloc[s5][g5.id] = (alloc[s5][g5.id] || 0) + 1;
+        var nb2 = packSub(s5);
+        if (nb2.un <= results[s5].un) { results[s5] = nb2; return; }
+        alloc[s5][g5.id]--;
       }
     }
-    if (!moved) break;
   }
-  // 5) 池灌装(未装箱逐箱塞进体积最小的子单)
-  function poolFill() {
-    for (var pf = 0; pf < 20; pf++) {
-      var pAll = placedAllFn();
-      var cand = groups.filter(function (g) {
-        var placedT = 0;
-        for (var ps = 0; ps < nSub; ps++) placedT += 3 * (pAll[ps][g.id] || 0);
-        return g.qty - placedT >= 3;
-      });
-      if (!cand.length) return;
-      var done = false;
-      for (var ci = 0; ci < cand.length && !done; ci++) {
-        var g5 = cand[ci];
-        var subs = [];
-        for (var ss = 0; ss < nSub; ss++) subs.push(ss);
-        subs.sort(function (a, b) { return results[a].vol - results[b].vol; });
-        for (var sk = 0; sk < subs.length; sk++) {
-          var s5 = subs[sk];
-          alloc[s5][g5.id] = (alloc[s5][g5.id] || 0) + 1;
-          var nb2 = packSub(s5);
-          if (nb2.un <= results[s5].un) { results[s5] = nb2; done = true; break; }
-          alloc[s5][g5.id]--;
-        }
-      }
-      if (!done) return;
-    }
-  }
-  poolFill();
-  // 6) 交换再平衡(随机换1箱不同组)
+  for (var pf = 0; pf < 10; pf++) { steps.push(poolFillStep); labels.push('空隙灌装'); }
+  // 交换再平衡
   var rnd2 = mulberry(20261203);
-  for (var sw = 0; sw < 8; sw++) {
+  function swapStep() {
     var totUn0 = results.reduce(function (t, r) { return t + r.un; }, 0);
     var totV0 = results.reduce(function (t, r) { return t + r.vol; }, 0);
-    var improved = false;
-    for (var att = 0; att < 3 && !improved; att++) {
+    for (var att = 0; att < 4; att++) {
       var s1 = Math.floor(rnd2() * nSub), s2 = Math.floor(rnd2() * nSub);
       if (s1 === s2) continue;
       var g1s = groups.filter(function (g) { return (alloc[s1][g.id] || 0) > 0 && !PRIO.some(function (p) { return g.spu.indexOf(p) === 0; }); });
@@ -4699,59 +4692,69 @@ function packTriplets(nSub) {
       var totUn1 = n1.un + n2.un + rest.reduce(function (t, r) { return t + r.un; }, 0);
       var totV1 = n1.vol + n2.vol + rest.reduce(function (t, r) { return t + r.vol; }, 0);
       if (totUn1 < totUn0 || (totUn1 === totUn0 && totV1 > totV0 + 0.01)) {
-        results[s1] = n1; results[s2] = n2; improved = true;
-      } else {
-        alloc[s1][g1.id]++; alloc[s2][g1.id]--;
-        alloc[s2][g2.id]++; alloc[s1][g2.id]--;
+        results[s1] = n1; results[s2] = n2; return;
       }
+      alloc[s1][g1.id]++; alloc[s2][g1.id]--;
+      alloc[s2][g2.id]++; alloc[s1][g2.id]--;
     }
-    if (!improved) break;
   }
-  poolFill();
-  // 7) 生成容器(每子单×3) + 压实
-  results.forEach(function (rr) { PackLib.compactPass(rr.r, CONT); });
-  var containers = [];
-  results.forEach(function (rr) {
-    for (var k = 0; k < 3; k++) containers.push({ boxes: rr.r.boxes.map(function (b) { return { x: b.x, y: b.y, z: b.z, l: b.l, w: b.w, h: b.h, g: b.g }; }) });
-  });
-  // 8) 余数箱(≤2箱/组)散塞进体积最小的单柜(同组≤5箱差异)
-  var cntAll = {};
-  containers.forEach(function (c) { c.boxes.forEach(function (b) { cntAll[b.g] = (cntAll[b.g] || 0) + 1; }); });
-  groups.forEach(function (g) {
-    var miss = g.qty - (cntAll[g.id] || 0);
-    for (var m2 = 0; m2 < Math.min(miss, 5); m2++) {
-      var orderC = containers.slice().sort(function (a, b) {
-        var va = 0, vb = 0;
-        a.boxes.forEach(function (b) { va += b.l * b.w * b.h; });
-        b.boxes.forEach(function (b) { vb += b.l * b.w * b.h; });
-        return va - vb;
-      });
-      for (var oc = 0; oc < orderC.length; oc++) {
-        var c9 = orderC[oc];
-        var f9 = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
-        c9.boxes.forEach(function (b) { f9 = PackLib.clipFree(f9, [b]); });
-        var pl9 = PackLib.fitPlacements(f9, g.l, g.w, g.h, 1, null, 0).filter(function (p9) { return PackLib.isSupported(p9, c9.boxes); });
-        if (pl9.length) {
-          c9.boxes.push({ x: pl9[0].x, y: pl9[0].y, z: pl9[0].z, l: pl9[0].l, w: pl9[0].w, h: pl9[0].h, g: g.id });
-          break;
+  for (var sw = 0; sw < 10; sw++) { steps.push(swapStep); labels.push('交换优化'); }
+  for (var pf2 = 0; pf2 < 8; pf2++) { steps.push(poolFillStep); labels.push('空隙灌装'); }
+  steps.push(function () { // 生成+压实+散塞
+    results.forEach(function (rr) { PackLib.compactPass(rr.r, CONT); });
+    var containers = [];
+    results.forEach(function (rr) {
+      for (var k = 0; k < 3; k++) containers.push({ boxes: rr.r.boxes.map(function (b) { return { x: b.x, y: b.y, z: b.z, l: b.l, w: b.w, h: b.h, g: b.g }; }) });
+    });
+    var cntAll = {};
+    containers.forEach(function (c) { c.boxes.forEach(function (b) { cntAll[b.g] = (cntAll[b.g] || 0) + 1; }); });
+    groups.forEach(function (g) { // 余数散塞(同组≤5箱差异)
+      var miss = g.qty - (cntAll[g.id] || 0);
+      for (var m2 = 0; m2 < Math.min(miss, 5); m2++) {
+        var orderC = containers.slice().sort(function (a, b) {
+          var va = 0, vb = 0;
+          a.boxes.forEach(function (b) { va += b.l * b.w * b.h; });
+          b.boxes.forEach(function (b) { vb += b.l * b.w * b.h; });
+          return va - vb;
+        });
+        for (var oc = 0; oc < orderC.length; oc++) {
+          var c9 = orderC[oc];
+          var f9 = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
+          c9.boxes.forEach(function (b) { f9 = PackLib.clipFree(f9, [b]); });
+          var pl9 = PackLib.fitPlacements(f9, g.l, g.w, g.h, 1, null, 0).filter(function (p9) { return PackLib.isSupported(p9, c9.boxes); });
+          if (pl9.length) {
+            c9.boxes.push({ x: pl9[0].x, y: pl9[0].y, z: pl9[0].z, l: pl9[0].l, w: pl9[0].w, h: pl9[0].h, g: g.id });
+            break;
+          }
         }
       }
-    }
+    });
+    var cnt2 = {};
+    containers.forEach(function (c) { c.boxes.forEach(function (b) { cnt2[b.g] = (cnt2[b.g] || 0) + 1; }); });
+    var unplaced = groups.filter(function (g) { return g.qty - (cnt2[g.id] || 0) > 0; })
+      .map(function (g) { return { id: g.id, spu: g.spu, skus: g.skus, l: g.l, w: g.w, h: g.h, qty: g.qty - (cnt2[g.id] || 0) }; });
+    containers.forEach(function (c) {
+      var vol = 0, mx = 0;
+      c.boxes.forEach(function (b) { vol += b.l * b.w * b.h; if (b.x + b.l > mx) mx = b.x + b.l; });
+      c.volumeUtil = vol / (L * W * H);
+      c.usedLength = mx;
+      c.freeBoxes = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
+      c.boxes.forEach(function (b) { c.freeBoxes = PackLib.clipFree(c.freeBoxes, [b]); });
+    });
+    done({ containers: containers, unplaced: unplaced });
   });
-  // 9) 未装清单 + 利用率
-  var cnt2 = {};
-  containers.forEach(function (c) { c.boxes.forEach(function (b) { cnt2[b.g] = (cnt2[b.g] || 0) + 1; }); });
-  var unplaced = groups.filter(function (g) { return g.qty - (cnt2[g.id] || 0) > 0; })
-    .map(function (g) { return { id: g.id, spu: g.spu, skus: g.skus, l: g.l, w: g.w, h: g.h, qty: g.qty - (cnt2[g.id] || 0) }; });
-  containers.forEach(function (c) {
-    var vol = 0, mx = 0;
-    c.boxes.forEach(function (b) { vol += b.l * b.w * b.h; if (b.x + b.l > mx) mx = b.x + b.l; });
-    c.volumeUtil = vol / (L * W * H);
-    c.usedLength = mx;
-    c.freeBoxes = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
-    c.boxes.forEach(function (b) { c.freeBoxes = PackLib.clipFree(c.freeBoxes, [b]); });
-  });
-  return { containers: containers, unplaced: unplaced };
+  labels.push('压实+散塞余数');
+  var si2 = 0;
+  (function runStep() {
+    if (si2 >= steps.length) return;
+    var lab = labels[si2] || '';
+    var fn = steps[si2++];
+    prog(lab + ' [' + (si2) + '/' + steps.length + ']');
+    setTimeout(function () {
+      try { fn(); } catch (e) { toast('计算出错: ' + (e && e.message || e), true); done(null); return; }
+      runStep();
+    }, 15);
+  })();
 }
 
 function runPack() {
@@ -4832,10 +4835,22 @@ function runPack() {
   var tripEl = $('tripletMode');
   var nCtT = parseInt($('numCt') && $('numCt').value, 10) || 0;
   if (tripEl && tripEl.checked && S.mode !== 'single' && nCtT >= 3 && nCtT % 3 === 0) {
-    toast('每3柜一致模式: 拆' + (nCtT / 3) + '个子单各复制3份, 计算约2-5分钟, 请勿关闭页面…');
-    result = packTriplets(nCtT / 3);
-    var tripUn = result.unplaced.reduce(function (s, u) { return s + u.qty; }, 0);
-    toast('每3柜一致: 共' + result.containers.length + '柜' + (tripUn ? ' · 未装' + tripUn + '箱' : ' · 全部装下'));
+    var btnP = $('btnPack'), oldTxt = btnP ? btnP.textContent : '';
+    if (btnP) { btnP.disabled = true; btnP.textContent = '⏳ 分配中…'; }
+    toast('每3柜一致模式: 拆' + (nCtT / 3) + '个子单各复制3份, 分步计算中(页面可正常操作)…');
+    setTimeout(function () {
+      packTripletsAsync(nCtT / 3, function (msg) {
+        if (btnP) btnP.textContent = '⏳ ' + msg;
+      }, function (res) {
+        if (btnP) { btnP.disabled = false; btnP.textContent = oldTxt; }
+        if (!res) return;
+        result = res;
+        var tripUn = result.unplaced.reduce(function (s, u) { return s + u.qty; }, 0);
+        toast('每3柜一致: 共' + result.containers.length + '柜' + (tripUn ? ' · 未装' + tripUn + '箱' : ' · 全部装下'));
+        finishPack();
+      });
+    }, 50);
+    return;
   } else if (sacList.length) {
     // 多级优先剩: 先只牺牲①(①不够再②,再③); 每级内部扫最少剩箱
     var bestLv = null; // {res, leftovers: {gid:n}, levelOk}
@@ -4889,8 +4904,9 @@ function runPack() {
     toast('优先剩[' + lvNames + ']: ' + bestLv.sac0.nm + ' 剩' + bestLv.leftover + '箱(其余尽量全装)');
     sacListBackfill = sacList; // 供回填
     bestLvRef = bestLv;
-  } else result = packPool(S.groups);
+  } else { result = packPool(S.groups); finishPack(); }
   // 牺牲组回填: 排完后有空隙再塞几箱(可摞高); 逆序回填(先③后②再①, 让剩余尽量落在①)
+  function finishPack() { // 排完后处理(同步路径直接调用, 每3柜一致路径异步回调)
   if (sacListBackfill && bestLvRef) {
     var sg3 = S.groups[sacListBackfill[sacListBackfill.length - 1].gid];
     var placedS = 0;
@@ -5160,6 +5176,7 @@ function runPack() {
   var unQty = 0; (S.result.unplaced || []).forEach(function (u) { unQty += u.qty; });
   var sug = 0; S.result.containers.forEach(function (c) { if (c.suggest) sug += c.suggest.length; });
   toast('排柜完成:' + stat + (unQty ? ' · 未装' + unQty + '箱' : '') + (sug ? ' · 有可加装建议💡' : ''));
+  }
 }
 function leftovers(groups, r) {
   return groups.filter(function (g) { return (r.placed[g.id] || 0) < g.qty; })
@@ -6496,30 +6513,7 @@ function loadShareData(d) {
     c.usedLength = mx;
   });
   S.shared = true;
-  // 导入的旧方案同样剥碎(≤5零头移入未装), 与排柜规则一致
-  (function stripSmallImport() {
-    if (!S.result || S.result.containers.length < 2) return;
-    var removed2 = {};
-    S.result.containers.forEach(function (c) {
-      var cnt2 = {};
-      c.boxes.forEach(function (b) { cnt2[b.g] = (cnt2[b.g] || 0) + 1; });
-      var kill2 = {};
-      Object.keys(cnt2).map(Number).forEach(function (gid) {
-        if (cnt2[gid] <= 2 && S.groups[gid] && S.groups[gid].qty > 5) kill2[gid] = 1;
-      });
-      if (!Object.keys(kill2).length) return;
-      c.boxes = c.boxes.filter(function (b) {
-        if (kill2[b.g]) { removed2[b.g] = (removed2[b.g] || 0) + 1; return false; }
-        return true;
-      });
-    });
-    Object.keys(removed2).map(Number).forEach(function (gid) {
-      var ex2 = null;
-      S.result.unplaced.forEach(function (u) { if (u.id === gid) ex2 = u; });
-      if (ex2) ex2.qty += removed2[gid];
-      else { var g2i = S.groups[gid]; S.result.unplaced.push({ id: gid, spu: g2i.spu, skus: g2i.skus, l: g2i.l, w: g2i.w, h: g2i.h, qty: removed2[gid] }); }
-    });
-  })();
+  // 注: 不再做"≤N箱碎片剔除" — 方案里的箱数是排柜时有意分配的(如每3柜一致模式的每柜1-2箱), 导入时按原样显示
   // 只读模式: 同事打开只能看, 不能编辑
   var sp = $('sidePanel'); if (sp) sp.style.display = 'none';
   var bd = $('btnDrag'); if (bd) { bd.disabled = true; bd.title = '分享链接为只读'; }
