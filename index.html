@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.5">
+<html lang="zh-CN" data-ver="2026.1202.6">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4628,12 +4628,14 @@ function packTripletsAsync(nSub, prog, done) {
       labels.push('试排子单' + 'ABCDEFGH'[sx] + '(' + (sx + 1) + '/' + nSub + ')');
     })(sp);
   }
-  // 挪箱再平衡
+  // 挪箱再平衡(连续无改进则提前结束, 避免空转)
+  var mvDead = false;
   for (var mv = 0; mv < 16; mv++) {
     steps.push(function () {
+      if (mvDead) return;
       var badIdx = -1;
       for (var i3 = 0; i3 < nSub; i3++) if (results[i3].un > 0 && (badIdx < 0 || results[i3].un > results[badIdx].un)) badIdx = i3;
-      if (badIdx < 0) return;
+      if (badIdx < 0) { mvDead = true; return; }
       var pB = {}; results[badIdx].r.boxes.forEach(function (b) { pB[b.g] = (pB[b.g] || 0) + 1; });
       var shortGs = results[badIdx].gs.filter(function (g) { return g.qty - (pB[g.id] || 0) > 0; });
       for (var si = 0; si < shortGs.length; si++) {
@@ -4646,6 +4648,7 @@ function packTripletsAsync(nSub, prog, done) {
           alloc[badIdx][g4.id]++; alloc[sj][g4.id]--;
         }
       }
+      mvDead = true; // 整轮扫完无改进
     });
     labels.push('挪箱均衡');
   }
