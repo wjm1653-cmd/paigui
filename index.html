@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.8">
+<html lang="zh-CN" data-ver="2026.1202.9">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -353,7 +353,7 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
           <input type="number" id="numCt" min="1" max="20" style="width:70px;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12px" placeholder="自动">
           <span style="font-size:11px">不填=自动</span></label>
         <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
-          <input type="checkbox" id="tripletMode" style="accent-color:#4a7dff"> 每3柜SKU数量一致<span style="font-size:11px">(临时需求,柜数须为3的倍数;同组内允许≤5箱差异;B24139/B25015尽量集中第1组;约需2-5分钟)</span></label>
+          <input type="checkbox" id="tripletMode" style="accent-color:#4a7dff"> 每3柜完全一致<span style="font-size:11px">(临时需求,柜数须为3的倍数;SKU和数量都一致;除3余数箱进未装;B24139/B25015尽量集中第1组;约需几分钟)</span></label>
       </div>
       <button id="btnPack" class="btn primary big" disabled>🚚 开始排柜</button>
     </div>
@@ -4712,8 +4712,8 @@ function packTripletsAsync(nSub, prog, done) {
     });
     var cntAll = {};
     containers.forEach(function (c) { c.boxes.forEach(function (b) { cntAll[b.g] = (cntAll[b.g] || 0) + 1; }); });
-    groups.forEach(function (g) { // 余数散塞(同组≤5箱差异)
-      var miss = g.qty - (cntAll[g.id] || 0);
+    groups.forEach(function (g) { // 余数不散塞: 同组3柜必须完全一致(SKU+数量), 除3余数箱进未装
+      var miss = 0;
       for (var m2 = 0; m2 < Math.min(miss, 5); m2++) {
         var orderC = containers.slice().sort(function (a, b) {
           var va = 0, vb = 0;
