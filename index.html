@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.3">
+<html lang="zh-CN" data-ver="2026.1210.4">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>智能排柜工具 v2026.1116.22</title>
+<title>智能排柜工具</title>
 <style>
 :root {
   --bg: #eef1f5; --panel: #ffffff; --panel2: #f6f8fb; --line: #d9e0e8;
@@ -6835,6 +6835,7 @@ function checkNewerVersion() {
 }
 function init() {
   var vt = $('verTag'); if (vt) vt.textContent = 'v' + (document.documentElement.getAttribute('data-ver') || '?');
+  document.title = '智能排柜工具 v' + (document.documentElement.getAttribute('data-ver') || '?'); // 标签标题跟随版本
   S.spuMap = EMBEDDED_DATA.mapping || {};
   S.spuSource = '内置';
   var cached = loadCachedSpuMap();
