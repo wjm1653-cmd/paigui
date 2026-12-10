@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1202.11">
+<html lang="zh-CN" data-ver="2026.1210.1">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4794,7 +4794,7 @@ function runPack() {
     if (S.mode === 'single') {
       var r = PackLib.packContainerBest({ L: L, W: W, H: H }, poolG, { volumeCap: capVol });
       var un0 = leftovers(poolG, r).reduce(function (s, u) { return s + u.qty; }, 0);
-      if (un0 > 0) {
+      if (un0 > 0 && un0 <= 40) { // 余货很多时跳过逐组救援(大单提速)
         poolG.forEach(function (pg) {
           try {
             var r2 = PackLib.packContainerBest({ L: L, W: W, H: H }, poolG, { volumeCap: capVol, prioIds: [pg.id], prioFirst: true });
@@ -4908,7 +4908,19 @@ function runPack() {
     toast('优先剩[' + lvNames + ']: ' + bestLv.sac0.nm + ' 剩' + bestLv.leftover + '箱(其余尽量全装)');
     sacListBackfill = sacList; // 供回填
     bestLvRef = bestLv;
-  } else { result = packPool(S.groups); finishPack(); }
+    finishPack();
+  } else {
+    var __bp = $('btnPack'), __ot = __bp ? __bp.textContent : '';
+    if (__bp) { __bp.disabled = true; __bp.textContent = '⏳ 排柜计算中…'; }
+    toast('正在排柜, 大订单约需1-3分钟, 请勿关闭页面…');
+    setTimeout(function () {
+      try { result = packPool(S.groups); }
+      catch (e) { toast('计算出错: ' + (e && e.message || e), true); if (__bp) { __bp.disabled = false; __bp.textContent = __ot; } return; }
+      if (__bp) { __bp.disabled = false; __bp.textContent = __ot; }
+      finishPack();
+    }, 60);
+    return;
+  }
   // 牺牲组回填: 排完后有空隙再塞几箱(可摞高); 逆序回填(先③后②再①, 让剩余尽量落在①)
   function finishPack() { // 排完后处理(同步路径直接调用, 每3柜一致路径异步回调)
   if (sacListBackfill && bestLvRef) {
