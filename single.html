@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.4">
+<html lang="zh-CN" data-ver="2026.1210.5">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -334,7 +334,7 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
       </div>
       <div class="dim-row" style="margin-top:8px">
         <label style="flex:2">📦 单柜体积上限(m³)<input type="number" id="capVol" value="69.5" min="1" max="200" step="0.1"></label>
-        <label style="flex:2">➕ 加塞上限(单SKU每柜)<input type="number" id="extraCap" value="6" min="1" max="99" placeholder="不限"><span style="font-size:10px;color:var(--dim)">建议会显示能塞的最大箱数, 超过此数按此数建议; 填大=不限</span></label>
+        <label id="extraCapWrap" style="flex:2">➕ 加塞上限(单SKU每柜)<input type="number" id="extraCap" value="6" min="1" max="99" placeholder="不限"><span style="font-size:10px;color:var(--dim)">建议会显示能塞的最大箱数, 超过此数按此数建议; 填大=不限</span></label>
         <label style="flex:2;margin-top:6px">🎯 装不下优先剩①<input type="text" id="sacSku1" placeholder="第1优先剩SKU" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
         <label style="flex:2">🎯 优先剩②<input type="text" id="sacSku2" placeholder="第2优先(①不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
         <label style="flex:2">🎯 优先剩③<input type="text" id="sacSku3" placeholder="第3优先(②不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
@@ -4794,7 +4794,7 @@ function runPack() {
     if (S.mode === 'single') {
       var r = PackLib.packContainerBest({ L: L, W: W, H: H }, poolG, { volumeCap: capVol });
       var un0 = leftovers(poolG, r).reduce(function (s, u) { return s + u.qty; }, 0);
-      if (un0 > 0 && un0 <= 40) { // 余货很多时跳过逐组救援(大单提速)
+      if (un0 > 0 && un0 <= 40 && !S._noRescue) { // 余货很多时跳过逐组救援(大单提速); 优先剩扫描期也跳过
         // 救援提速: 只试"差得最少"的前8个组(最可能全塞进去), 且总耗时预算12秒
         var placedR0 = {};
         r.boxes.forEach(function (b) { placedR0[b.g] = (placedR0[b.g] || 0) + 1; });
@@ -4867,59 +4867,98 @@ function runPack() {
     }, 50);
     return;
   } else if (sacList.length) {
-    // 多级优先剩: 先只牺牲①(①不够再②,再③); 每级内部扫最少剩箱
-    var bestLv = null; // {res, leftovers: {gid:n}, levelOk}
-    for (var lv = 0; lv < sacList.length && !bestLv; lv++) {
-      var sac0 = sacList[lv];
-      var sacTot = sac0.n;
-      var poolFor = function (K) {
-        return S.groups.map(function (g) {
-          var cut = 0;
-          for (var q1 = 0; q1 <= lv; q1++) {
-            if (sacList[q1].gid === g.id) cut = q1 < lv ? g.qty : K; // 前面的全剔, 当前的剔K
-          }
-          return cut ? Object.assign({}, g, { qty: g.qty - cut }) : g;
-        }).filter(function (g) { return g.qty > 0; });
-      };
-      var tryK = function (K) {
-        var res = packPool(poolFor(K));
-        var unO = res.unplaced.filter(function (u) {
-          return !sacList.some(function (x) { return x.gid === u.id; });
-        }).reduce(function (s, u) { return s + u.qty; }, 0);
-        var placedSac = 0;
-        res.containers.forEach(function (c) { c.boxes.forEach(function (b) { if (b.g === sac0.gid) placedSac++; }); });
-        return { K: K, res: res, unO: unO, leftover: sacTot - placedSac };
-      };
-      toast('正在计算「' + (sacList.map(function (x) { return x.nm; }).slice(0, lv + 1).join('→') + '」最少剩几箱, 请稍候…'));
-      var coarse = [0, Math.ceil(sacTot * 0.25), Math.ceil(sacTot * 0.5), Math.ceil(sacTot * 0.75), sacTot];
-      var bestL = null, failK = -1;
-      coarse.forEach(function (K) {
-        var e = tryK(K);
-        if (e.unO === 0) { if (!bestL || e.leftover < bestL.leftover) bestL = e; } else if (K > failK) failK = K;
-      });
-      if (bestL && failK >= 0 && bestL.K - failK > 1) {
-        for (var it2 = 0; it2 < 3; it2++) {
-          var mid = Math.ceil((failK + bestL.K) / 2);
-          if (mid >= bestL.K || mid <= failK) break;
-          var e2 = tryK(mid);
-          if (e2.unO === 0) { if (!bestL || e2.leftover < bestL.leftover) bestL = e2; } else failK = mid;
+    // 多级优先剩(异步分步): 每个候选K一步, 按钮显示进度; 扫描期跳过逐组救援提速, 胜出后带救援重排一次
+    var btnS = $('btnPack'), txtS = btnS ? btnS.textContent : '';
+    if (btnS) { btnS.disabled = true; }
+    function progS(msg) { if (btnS) btnS.textContent = '⏳ ' + msg; }
+    var sacLV = 0, bestLv = null, bestL = null, failK = -1, queue = [], refining = false, doneAll = false;
+    function poolFor(lv, K) {
+      return S.groups.map(function (g) {
+        var cut = 0;
+        for (var q1 = 0; q1 <= lv; q1++) {
+          if (sacList[q1].gid === g.id) cut = q1 < lv ? g.qty : K; // 前面的全剔, 当前的剔K
         }
-      }
-      if (bestL) bestLv = { res: bestL.res, sac0: sac0, leftover: bestL.leftover, level: lv };
-    }
-    if (!bestLv) { // 全部级都装不下其余货: 取第1级全剔结果兜底
-      var poolAll = S.groups.map(function (g) {
-        var cut = sacList.some(function (x) { return x.gid === g.id; }) ? g.qty : 0;
-        return cut ? Object.assign({}, g, { qty: 0 }) : g;
+        return cut ? Object.assign({}, g, { qty: g.qty - cut }) : g;
       }).filter(function (g) { return g.qty > 0; });
-      bestLv = { res: packPool(poolAll), sac0: sacList[0], leftover: sacList[0].n, level: sacList.length - 1 };
     }
-    result = bestLv.res;
-    var lvNames = sacList.slice(0, bestLv.level + 1).map(function (x) { return x.nm; }).join('→');
-    toast('优先剩[' + lvNames + ']: ' + bestLv.sac0.nm + ' 剩' + bestLv.leftover + '箱(其余尽量全装)');
-    sacListBackfill = sacList; // 供回填
-    bestLvRef = bestLv;
-    finishPack();
+    function tryK(lv, K) {
+      var sac0 = sacList[lv];
+      var res = packPool(poolFor(lv, K));
+      var unO = res.unplaced.filter(function (u) {
+        return !sacList.some(function (x) { return x.gid === u.id; });
+      }).reduce(function (s, u) { return s + u.qty; }, 0);
+      var placedSac = 0;
+      res.containers.forEach(function (c) { c.boxes.forEach(function (b) { if (b.g === sac0.gid) placedSac++; }); });
+      return { K: K, res: res, unO: unO, leftover: sac0.n - placedSac };
+    }
+    function nextLevel() {
+      if (bestLv || sacLV >= sacList.length) return finishSac();
+      var sacTot = sacList[sacLV].n;
+      bestL = null; failK = -1; refining = false;
+      queue = [0, Math.ceil(sacTot * 0.25), Math.ceil(sacTot * 0.5), Math.ceil(sacTot * 0.75), sacTot]
+        .filter(function (v, i, a) { return a.indexOf(v) === i; });
+      stepSac();
+    }
+    function stepSac() {
+      if (bestLv || doneAll) return;
+      if (!queue.length) {
+        if (!refining && bestL && failK >= 0 && bestL.K - failK > 1) {
+          refining = true; queue = [Math.ceil((failK + bestL.K) / 2)]; return stepSac();
+        }
+        if (refining && bestL && failK >= 0 && bestL.K - failK > 1) {
+          queue = [Math.ceil((failK + bestL.K) / 2)]; return stepSac();
+        }
+        if (bestL) { bestLv = { sac0: sacList[sacLV], leftover: bestL.leftover, level: sacLV, K: bestL.K }; return finishSac(); }
+        sacLV++; return nextLevel();
+      }
+      var K = queue.shift();
+      var lvNames = sacList.slice(0, sacLV + 1).map(function (x) { return x.nm; }).join('→');
+      progS('优先剩[' + lvNames + '] 试剩' + K + '箱…');
+      setTimeout(function () {
+        S._noRescue = true; // 扫描期跳过救援提速
+        var e;
+        try { e = tryK(sacLV, K); } catch (err) { e = null; }
+        S._noRescue = false;
+        if (e) {
+          if (e.unO === 0) { if (!bestL || e.leftover < bestL.leftover) bestL = e; }
+          else if (K > failK) failK = K;
+        }
+        stepSac();
+      }, 15);
+    }
+    function finishSac() {
+      if (doneAll) return;
+      doneAll = true;
+      progS('最终排柜…');
+      setTimeout(function () {
+        try {
+          if (bestLv) {
+            var eF = tryK(bestLv.level, bestLv.K); // 带救援的最终重排
+            if (eF.unO === 0 || !bestL) bestLv.res = eF.res;
+            else bestLv.res = bestL.res;
+          } else {
+            var poolAll = S.groups.map(function (g) {
+              var cut = sacList.some(function (x) { return x.gid === g.id; }) ? g.qty : 0;
+              return cut ? Object.assign({}, g, { qty: 0 }) : g;
+            }).filter(function (g) { return g.qty > 0; });
+            bestLv = { res: packPool(poolAll), sac0: sacList[0], leftover: sacList[0].n, level: sacList.length - 1 };
+          }
+          result = bestLv.res;
+          var lvNames2 = sacList.slice(0, bestLv.level + 1).map(function (x) { return x.nm; }).join('→');
+          toast('优先剩[' + lvNames2 + ']: ' + bestLv.sac0.nm + ' 剩' + bestLv.leftover + '箱(其余尽量全装)');
+          sacListBackfill = sacList; // 供回填
+          bestLvRef = bestLv;
+          finishPack();
+        } catch (err2) {
+          toast('计算出错: ' + (err2 && err2.message || err2), true);
+        } finally {
+          if (btnS) { btnS.disabled = false; btnS.textContent = txtS; }
+        }
+      }, 15);
+    }
+    toast('正在计算「装不下优先剩」最少剩几箱, 分步进行请稍候…');
+    nextLevel();
+    return;
   } else {
     var __bp = $('btnPack'), __ot = __bp ? __bp.textContent : '';
     if (__bp) { __bp.disabled = true; __bp.textContent = '⏳ 排柜计算中…'; }
@@ -6448,6 +6487,7 @@ document.querySelectorAll('input[name=mode]').forEach(function (r) {
   r.addEventListener('change', function () {
     S.mode = document.querySelector('input[name=mode]:checked').value;
     $('ctWrap').hidden = S.mode !== 'multi';
+    var _ecw = $('extraCapWrap'); if (_ecw) _ecw.hidden = S.mode !== 'multi'; // 加塞上限仅多柜显示
   });
 });
 
