@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.1">
+<html lang="zh-CN" data-ver="2026.1210.2">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4817,7 +4817,7 @@ function runPack() {
             var g3 = poolG.filter(function (x) { return x.id === gidsR[giR]; })[0] || S.groups[gidsR[giR]];
             var vR = 0;
             r.boxes.forEach(function (b) { vR += b.l * b.w * b.h; });
-            var plR = PackLib.fitPlacements(r.freeBoxes || [], g3.l, g3.w, g3.h, remR[g3.id], capVol != null ? capVol * 1e6 - vR : null, 0)
+            var plR = PackLib.fitPlacements(r.freeBoxes || [], g3.l, g3.w, g3.h, Math.min(remR[g3.id], 24), capVol != null ? capVol * 1e6 - vR : null, 0)
               .filter(function (p) { return PackLib.isSupported(p, r.boxes); });
             if (!plR.length) continue;
             var nbR = plR.map(function (p) { return { x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g3.id }; });
@@ -5133,8 +5133,10 @@ function runPack() {
         // 迭代回填: 新放的箱可作为下一层的支撑(可摞高), 直到放不下
         var guardBk = 0;
         while (guardBk++ < 12) {
-          var pl = PackLib.fitPlacements(c2.freeBoxes || [], g.l, g.w, g.h, rem,
-            capBk != null ? capBk - used : null, 0).filter(function (p) { return PackLib.isSupported(p, c2.boxes); });
+          var roomBk = capBk != null ? capBk - used : Infinity;
+          if (roomBk < g.l * g.w * g.h) { rem = 0; continue; } // 剩余体积连一箱都放不下: 跳过该组
+          var pl = PackLib.fitPlacements(c2.freeBoxes || [], g.l, g.w, g.h, Math.min(rem, 24),
+            roomBk, 0).filter(function (p) { return PackLib.isSupported(p, c2.boxes); });
           if (!pl.length) break;
           for (var pi = 0; pi < pl.length && rem > 0; pi++) {
             var p = pl[pi];
