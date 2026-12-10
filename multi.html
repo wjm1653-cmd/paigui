@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.6">
+<html lang="zh-CN" data-ver="2026.1210.7">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -412,7 +412,7 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
             </select>
           </div>
           <div class="view-controls">
-            <label class="vc chk"><input type="checkbox" id="chkLabels" checked> SPU标注</label>
+            <label class="vc chk"><input type="checkbox" id="chkLabels" checked> SPU标注(长按可拖动·双击复位)</label>
             <label class="vc">分解 <input type="range" id="explodeSlider" min="0" max="100" value="0"></label>
             <label class="vc">剖切 <input type="range" id="sectionSlider" min="0" max="100" value="100"></label>
             <label class="vc chk"><input type="checkbox" id="chkTransparent"> 透视柜壁</label>
@@ -4833,6 +4833,7 @@ function packTripletsAsync(nSub, prog, done) {
 
 function runPack() {
   if (!S.items.length) return toast('请先上传订单表', true);
+  S.labelPos = {}; // 新方案: 清空手动标注位置
   var L = S.cont.L, W = S.cont.W, H = S.cont.H;
   var capVol = Number($('capVol').value);
   if (!isFinite(capVol) || capVol <= 0) capVol = null; else capVol = Math.min(capVol, L * W * H / 1e6);
@@ -5725,7 +5726,7 @@ function buildSpuLabelOverlay() {
       ccx /= cl.length; ccy /= cl.length;
       wxSum += ccx; wzSum += ccy;
       cands.push({
-        gid: gid, size: cl.length, cl: cl,
+        gid: gid, ci: ci, size: cl.length, cl: cl,
         colCss: 'rgb(' + Math.round(col.r * 255) + ',' + Math.round(col.g * 255) + ',' + Math.round(col.b * 255) + ')',
         lines: [g.spu, isSplit ? '总' + bs.length + '箱 此处' + cl.length + '箱' : bs.length + '箱' + (ci === 0 ? extra : '')],
         ccx: ccx, ccy: ccy,
@@ -5828,8 +5829,19 @@ function buildSpuLabelOverlay() {
     var sprHm = Math.max(cd.lines.length * 22 + 14, 34) * 0.5 / 100;
     var fovT2 = Math.tan(V.camera.fov * Math.PI / 360);
     var cargoRect = cd.screenRect;
+    var ovKey = S.curC + '|' + cd.gid + '|' + cd.ci;
+    S.labelPos = S.labelPos || {};
+    var ov = S.labelPos[ovKey];
     var best = null;
-    for (var ri = 0; ri < raws.length; ri++) {
+    if (ov) {
+      var scO = toScreen(ov.l, ov.w, ov.h);
+      var wpO = new THREE.Vector3(ov.l / 100 - L / 200, ov.h / 100, ov.w / 100 - W / 200);
+      var dcO = V.camera.position.distanceTo(wpO);
+      var hwO = (sprWm / 2) / (fovT2 * V.camera.aspect * dcO) * (vw / 2);
+      var hhO = (sprHm / 2) / (fovT2 * dcO) * (vh / 2);
+      best = { pl: ov.l, pw: ov.w, ph: ov.h, rect: { x1: scO.x - hwO, x2: scO.x + hwO, y1: scO.y - hhO, y2: scO.y + hhO }, score: 0 };
+    }
+    for (var ri = 0; ri < raws.length && !best; ri++) {
       var cand = raws[ri];
       var pl = Math.max(-35, Math.min(L + 35, cand.l));
       var pw = Math.max(-30, Math.min(W + 30, cand.w));
@@ -5874,7 +5886,7 @@ function buildSpuLabelOverlay() {
     }
     if (!best) return;
     // 兜底: 最优候选仍与已放标注重叠 → 逐步上抬/侧移找空位(宁可高于柜顶, 不许遮挡别的标注)
-    if (best.rect && placedRects.length) {
+    if (best.rect && placedRects.length && !ov) {
       var clash = false;
       for (var q0 = 0; q0 < placedRects.length; q0++) if (overlap(best.rect, placedRects[q0], 7)) { clash = true; break; }
       if (clash) {
@@ -5899,7 +5911,7 @@ function buildSpuLabelOverlay() {
     }
     var sp = makeLabelSprite(cd.lines, cd.colCss);
     sp.position.set(best.pl / 100 - L / 200, best.ph / 100, best.pw / 100 - W / 200);
-    sp.userData = { gid: cd.gid, minIdx: cd.minIdx || 0 }; // 点击高亮 + 动画同步(第一箱出现时标注才出现)
+    sp.userData = { gid: cd.gid, minIdx: cd.minIdx || 0, key: ovKey }; // 点击高亮 + 动画同步 + 手动拖动定位键
     V.labelGroup.add(sp);
     placedRects.push(best.rect);
     // 浅色短引线: 端点候选=本聚落每个箱子的顶面中心(线必然沾自己的箱面)
@@ -5950,6 +5962,7 @@ function buildSpuLabelOverlay() {
       ]);
       var line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.35 }));
       line.userData = { gid: cd.gid, end: new THREE.Vector3(chosen.l / 100 - L / 200, chosen.z / 100, chosen.w / 100 - W / 200) }; // 自检用
+      sp.userData.line = line; // 手动拖动时同步改引线端点
       V.labelGroup.add(line);
     }
   });
@@ -5977,6 +5990,8 @@ $('chkLabels').addEventListener('change', function () {
 
 /* ================= 手动调箱: 点箱子选中 → 点目标位置放置(碰撞检测) ================= */
 var DRAG = { on: false, held: null, ghost: null };
+/* SPU标注手动拖动: 长按380ms进入拖动(避免和旋转视角冲突), 拖完记住位置, 双击复位 */
+var LBLDRAG = { pressed: null, timer: 0, active: false, moved: false, plane: null, hoverN: 0 };
 function setDragMode(on) {
   DRAG.on = on;
   var b = $('btnDrag');
@@ -6314,6 +6329,109 @@ var V = {
     canvas.addEventListener('pointerup', function (e) {
       if (Math.abs(e.clientX - self._px) < 5 && Math.abs(e.clientY - self._py) < 5) self.pick(e);
     });
+    /* ---- SPU标注拖动: 长按380ms进入(避免误触发旋转视角), 松手记住位置, 双击复位 ---- */
+    function labelSprites() {
+      if (!V.labelGroup || !V.labelGroup.visible) return [];
+      return V.labelGroup.children.filter(function (o) { return o.isSprite && o.visible && o.userData && o.userData.key; });
+    }
+    function rayLabel(e) {
+      var rect = canvas.getBoundingClientRect();
+      var nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      var ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      self.raycaster.setFromCamera({ x: nx, y: ny }, self.camera);
+      var sph = self.raycaster.intersectObjects(labelSprites(), false);
+      return sph.length ? sph[0].object : null;
+    }
+    canvas.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      LBLDRAG.moved = false; LBLDRAG.active = false; LBLDRAG.pressed = null;
+      clearTimeout(LBLDRAG.timer);
+      if (DRAG.on) return;
+      var spL = rayLabel(e);
+      if (!spL) return;
+      LBLDRAG.pressed = spL;
+      LBLDRAG._sx = e.clientX; LBLDRAG._sy = e.clientY;
+      LBLDRAG.timer = setTimeout(function () {
+        var sp2 = LBLDRAG.pressed;
+        if (!sp2) return;
+        LBLDRAG.active = true;
+        var camDir = new THREE.Vector3();
+        self.camera.getWorldDirection(camDir);
+        LBLDRAG.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, sp2.position);
+        self.controls.enabled = false;
+        canvas.style.cursor = 'grabbing';
+        sp2.userData._autoScale = sp2.scale.clone();
+        sp2.scale.multiplyScalar(1.06);
+      }, 380);
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      if (LBLDRAG.active) {
+        var sp2 = LBLDRAG.pressed;
+        if (!sp2) return;
+        var rect = canvas.getBoundingClientRect();
+        var nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        var ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        self.raycaster.setFromCamera({ x: nx, y: ny }, self.camera);
+        var pt = new THREE.Vector3();
+        if (!self.raycaster.ray.intersectPlane(LBLDRAG.plane, pt)) return;
+        var L2 = S.cont.L, W2 = S.cont.W, H2 = S.cont.H;
+        var lx = Math.max(-60, Math.min(L2 + 60, (pt.x + L2 / 200) * 100));
+        var lw = Math.max(-60, Math.min(W2 + 60, (pt.z + W2 / 200) * 100));
+        var lh = Math.max(12, Math.min(H2 + 80, pt.y * 100));
+        sp2.position.set(lx / 100 - L2 / 200, lh / 100, lw / 100 - W2 / 200);
+        if (sp2.userData.line) {
+          var posA = sp2.userData.line.geometry.attributes.position;
+          posA.setXYZ(1, sp2.position.x, sp2.position.y, sp2.position.z);
+          posA.needsUpdate = true;
+        }
+        LBLDRAG.moved = true;
+        return;
+      }
+      if (LBLDRAG.pressed && !LBLDRAG.active) {
+        if (Math.abs(e.clientX - LBLDRAG._sx) > 6 || Math.abs(e.clientY - LBLDRAG._sy) > 6) {
+          clearTimeout(LBLDRAG.timer); LBLDRAG.pressed = null;
+        }
+        return;
+      }
+      if (DRAG.on || !S.result) return;
+      LBLDRAG.hoverN++;
+      if (LBLDRAG.hoverN % 4) return; // 悬停光标提示(节流)
+      canvas.style.cursor = rayLabel(e) ? 'grab' : '';
+    });
+    canvas.addEventListener('pointerup', function () {
+      clearTimeout(LBLDRAG.timer);
+      var sp2 = LBLDRAG.pressed;
+      if (LBLDRAG.active && sp2) {
+        if (sp2.userData._autoScale) { sp2.scale.copy(sp2.userData._autoScale); sp2.userData._autoScale = null; }
+        var L2 = S.cont.L, W2 = S.cont.W;
+        S.labelPos = S.labelPos || {};
+        S.labelPos[sp2.userData.key] = {
+          l: Math.round((sp2.position.x + L2 / 200) * 100),
+          w: Math.round((sp2.position.z + W2 / 200) * 100),
+          h: Math.round(sp2.position.y * 100)
+        };
+        toast('标注位置已记住(双击标注可复位)');
+      }
+      LBLDRAG.active = false; LBLDRAG.pressed = null;
+      self.controls.enabled = true;
+      canvas.style.cursor = '';
+    });
+    canvas.addEventListener('pointerleave', function () {
+      clearTimeout(LBLDRAG.timer);
+      if (LBLDRAG.active) {
+        var up = new Event('pointerup');
+        canvas.dispatchEvent(up);
+      }
+    });
+    canvas.addEventListener('dblclick', function (e) {
+      var sp2 = rayLabel(e);
+      if (!sp2 || !sp2.userData.key) return;
+      if (S.labelPos && S.labelPos[sp2.userData.key]) {
+        delete S.labelPos[sp2.userData.key];
+        buildSpuLabelOverlay();
+        toast('标注已复位');
+      }
+    });
     // 调箱: 手持箱的幽灵跟随鼠标, 绿=可放 红=碰撞
     canvas.addEventListener('pointermove', function (e) {
       if (!DRAG.on || !DRAG.held || !DRAG.ghost || !S.result) return;
@@ -6461,6 +6579,7 @@ var V = {
     this.clipPlane.constant = (f - 0.5) * L + 0.001;
   },
   pick: function (e) {
+    if (LBLDRAG.moved) { LBLDRAG.moved = false; return; } // 刚拖完标注: 不当点击处理
     if (DRAG.on) { pickForDrag(e); return; } // 调箱模式: 选中/放置
     var rect = $('threeCanvas').getBoundingClientRect();
     var x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -6588,6 +6707,7 @@ function buildShareData() {
     ct: ct,
     u: (S.result.unplaced || []).map(function (u) { return [u.id, u.qty]; }),
     ul: (S.result.unplaced || []).map(function (u) { return u.spu; }),
+    lp: S.labelPos && Object.keys(S.labelPos).length ? S.labelPos : undefined,
     meta: buildShareMeta()
   };
 }
@@ -6659,6 +6779,7 @@ function shareUrl() {
 }
 function loadShareData(d) {
   S.cont = { L: d.c.L, W: d.c.W, H: d.c.H };
+  S.labelPos = d.lp || {}; // 手动拖过的标注位置
   S.shareMeta = d.meta || null; // 源表SKU信息(导出Excel填充用)
   $('dimL').value = d.c.L; $('dimW').value = d.c.W; $('dimH').value = d.c.H;
   S.orderName = d.n || '分享的排柜方案';
