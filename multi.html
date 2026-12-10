@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.5">
+<html lang="zh-CN" data-ver="2026.1210.6">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -1702,7 +1702,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     for (var i = 0; i < boxes.length; i++) {
       var c = boxes[i];
       if (c === b) continue;
-      if (Math.abs(c.z + c.h - b.z) < 0.05 &&
+      if (Math.abs(c.z + c.h - b.z) < 0.15 &&
         c.x < b.x + b.l - 0.01 && c.x + c.l > b.x + 0.01 &&
         c.y < b.y + b.w - 0.01 && c.y + c.w > b.y + 0.01) supporters.push(c);
     }
@@ -1716,6 +1716,32 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
       }
     }
     return hit / (N * N) >= 0.85;  }
+  /* 不动点清除悬空箱: 反复移除直到无悬空(级联), 返回净化后的数组 */
+  function purgeFloats(boxes) {
+    var out = boxes;
+    for (var i = 0; i < 60; i++) {
+      var bad = out.filter(function (b) { return !isSupported(b, out); });
+      if (!bad.length) break;
+      out = out.filter(function (b) { return isSupported(b, out); });
+    }
+    return out;
+  }
+  /* 对排柜结果整体净化: 清悬空并重算placed/freeBoxes等 */
+  function purgeResult(r, container) {
+    var clean = purgeFloats(r.boxes);
+    if (clean.length === r.boxes.length) return r;
+    r.boxes = clean;
+    var pl = {}; clean.forEach(function (b) { pl[b.g] = (pl[b.g] || 0) + 1; });
+    r.placed = pl;
+    var v = 0, mx = 0;
+    clean.forEach(function (b) { v += b.l * b.w * b.h; if (b.x + b.l > mx) mx = b.x + b.l; });
+    r.usedLength = mx;
+    r.volumeUtil = v / (container.L * container.W * container.H);
+    var f = new FreeSpace(container.L, container.W, container.H, 1);
+    clean.forEach(function (b) { f.place(b.x, b.y, b.z, b.l, b.w, b.h); });
+    r.freeBoxes = f.boxes.map(function (fb) { return { x: fb.x, y: fb.y, z: fb.z, l: fb.l, w: fb.w, h: fb.h }; });
+    return r;
+  }
 
   /* ---------- 单柜排柜 ---------- */
   function packContainer(container, groups, opts) {
@@ -1796,7 +1822,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     }
 
     /* 支撑校验: 悬空的墙箱退回待装(迭代到稳定), 重建自由空间后由Phase2落到有支撑的位置 */
-    for (var pass = 0; pass < 10; pass++) {
+    for (var pass = 0; pass < 60; pass++) {
       var bad = boxes.filter(function (b) { return !isSupported(b, boxes); });
       if (!bad.length) break;
       bad.forEach(function (b) { remaining[b.g]++; });
@@ -1836,7 +1862,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     });
 
     /* Phase 2后最终支撑校验(兜底): 仍悬空的按未装处理 */
-    for (var pass2 = 0; pass2 < 5; pass2++) {
+    for (var pass2 = 0; pass2 < 60; pass2++) {
       var bad2 = boxes.filter(function (b) { return !isSupported(b, boxes); });
       if (!bad2.length) break;
       bad2.forEach(function (b) { remaining[b.g]++; });
@@ -2105,6 +2131,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
       for (var pi = 0; pi < r.boxes.length; pi++) if (opts.prioIds.indexOf(r.boxes[pi].g) >= 0) n++;
       return n;
     };
+    if (opts.variantIdx && opts.variantIdx.length) {
+      variants = variants.filter(function (v2, vi2) { return opts.variantIdx.indexOf(vi2) >= 0; });
+    }
     var allRes = [];
     variants.forEach(function (v) {
       v.volumeCap = opts.volumeCap;
@@ -2116,6 +2145,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         : v.mode === 'cross' ? packCross(container, groups, v)
         : v.mode === 'columns' ? packColumns(container, groups, v)
         : packContainer(container, groups, v);
+      purgeResult(r, container);
       allRes.push({ r: r, pv: placedVol(r), cnt: r.boxes.length, gb: v.groupBonus || 0, sol: solidity(r), pp: prioPlaced(r) });
     });
     var bestRes = null;
@@ -2141,7 +2171,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         }
       });
     }
-    bestRes = rearrangeFit(container, groups, bestRes, opts);
+    if (!opts.noRearrange) bestRes = purgeResult(rearrangeFit(container, groups, bestRes, opts), container);
     return bestRes;
   }
 
@@ -4059,7 +4089,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
   /* ---------- 贴合压实: 消除列间竖缝 ----------
      同一摞(上下箱对齐≥85%)作为整体单元滑动, 柱内不产生错层歪斜;
      分散的窄竖缝被合并为门口一块完整空区, 箱子彼此紧贴(运输不晃动), 且为后续回填腾出可用空间。 */
-  function compactPass(c, cont) {
+  function compactPass(c, cont, phases) { // phases: 调试用 {'slide','settle'} 子集, 缺省全跑
     var L = cont ? cont.L : 1195, W = cont ? cont.W : 235, H = cont ? cont.H : 265;
     var boxes = c.boxes;
     function overlap(o, t) {
@@ -4143,7 +4173,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
       if (!ok) { members.forEach(function (b, bi2) { b[axis] = keeps[bi2]; }); return false; }
       return true;
     }
-    for (var round = 0; round < 4; round++) {
+    for (var round = 0; round < 4 && (!phases || phases.slide); round++) {
       var moved = false;
       for (var u = 0; u < unitOrder.length; u++) {
         var mem = unitOrder[u];
@@ -4154,6 +4184,46 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         while (minZ > 0.01 && tries++ < 600 && trySlideUnit(mem, 'z', -1)) { moved = true; minZ--; }
       }
       if (!moved) break;
+    }
+    // 收尾沉降(直接落面): 悬空箱一步落到正下方最高支撑面, 上方依赖箱级联跟随
+    function dropBox(b) {
+      if (b.z <= 0.01) return false;
+      if (isSupported(b, boxes)) return false;
+      // 候选落面: 正下方xy重叠箱的顶面(从高到低), 选第一个无碰撞且支撑率达标(≥85%)的
+      var cands = [];
+      for (var q = 0; q < boxes.length; q++) {
+        var o = boxes[q];
+        if (o === b) continue;
+        if (o.z + o.h <= b.z + 0.01 && o.x < b.x + b.l - 0.01 && o.x + o.l > b.x + 0.01 &&
+          o.y < b.y + b.w - 0.01 && o.y + b.w > b.y + 0.01) cands.push(o.z + o.h);
+      }
+      cands.sort(function (a2, b2) { return b2 - a2; });
+      for (var ci3 = 0; ci3 < cands.length; ci3++) {
+        var z2 = cands[ci3];
+        if (z2 >= b.z - 0.01) continue;
+        var t2 = { x: b.x, y: b.y, z: z2, l: b.l, w: b.w, h: b.h };
+        var clash = false;
+        for (var q2 = 0; q2 < boxes.length && !clash; q2++) {
+          var o2 = boxes[q2];
+          if (o2 === b) continue;
+          if (t2.x < o2.x + o2.l - 0.5 && t2.x + t2.l > o2.x + 0.5 &&
+            t2.y < o2.y + o2.w - 0.5 && t2.y + t2.w > o2.y + 0.5 &&
+            t2.z < o2.z + o2.h - 0.5 && t2.z + t2.h > o2.z + 0.5) clash = true;
+        }
+        if (clash) continue;
+        if (!isSupported(t2, boxes)) continue;
+        b.z = Math.round(z2 * 10) / 10;
+        return true;
+      }
+      return false; // 无合规落面: 交由上层清理(退装)
+    }
+    for (var st = 0; st < 6 && (!phases || phases.settle); st++) {
+      var dropped = false;
+      var byZ2 = boxes.slice().sort(function (a, b) { return a.z - b.z; });
+      for (var dz = 0; dz < byZ2.length; dz++) {
+        if (dropBox(byZ2[dz])) dropped = true;
+      }
+      if (!dropped) break;
     }
     // 重算自由空间
     var f = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
