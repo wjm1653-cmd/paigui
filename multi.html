@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.2">
+<html lang="zh-CN" data-ver="2026.1210.3">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4795,7 +4795,17 @@ function runPack() {
       var r = PackLib.packContainerBest({ L: L, W: W, H: H }, poolG, { volumeCap: capVol });
       var un0 = leftovers(poolG, r).reduce(function (s, u) { return s + u.qty; }, 0);
       if (un0 > 0 && un0 <= 40) { // 余货很多时跳过逐组救援(大单提速)
-        poolG.forEach(function (pg) {
+        // 救援提速: 只试"差得最少"的前8个组(最可能全塞进去), 且总耗时预算12秒
+        var placedR0 = {};
+        r.boxes.forEach(function (b) { placedR0[b.g] = (placedR0[b.g] || 0) + 1; });
+        var rescCands = poolG.map(function (g) { return { g: g, miss: g.qty - (placedR0[g.id] || 0) }; })
+          .filter(function (x) { return x.miss > 0; })
+          .sort(function (a, b) { return a.miss - b.miss; })
+          .slice(0, 8);
+        var rescT0 = Date.now();
+        rescCands.forEach(function (rc) {
+          var pg = rc.g;
+          if (Date.now() - rescT0 > 12000) return; // 时间预算: 剩余组跳过
           try {
             var r2 = PackLib.packContainerBest({ L: L, W: W, H: H }, poolG, { volumeCap: capVol, prioIds: [pg.id], prioFirst: true });
             var un2 = leftovers(poolG, r2).reduce(function (s, u) { return s + u.qty; }, 0);
@@ -4809,7 +4819,7 @@ function runPack() {
         poolG.forEach(function (g) { remR[g.id] = g.qty; });
         r.boxes.forEach(function (b) { remR[b.g]--; });
         var gR = 0;
-        while (gR++ < 100) {
+        while (gR++ < 24) {
           var gidsR = Object.keys(remR).map(Number).filter(function (id) { return remR[id] > 0; });
           if (!gidsR.length) break;
           var placedR = false;
@@ -4817,6 +4827,7 @@ function runPack() {
             var g3 = poolG.filter(function (x) { return x.id === gidsR[giR]; })[0] || S.groups[gidsR[giR]];
             var vR = 0;
             r.boxes.forEach(function (b) { vR += b.l * b.w * b.h; });
+            if (capVol != null && capVol * 1e6 - vR < g3.l * g3.w * g3.h) continue; // 剩余体积放不下一箱: 跳过
             var plR = PackLib.fitPlacements(r.freeBoxes || [], g3.l, g3.w, g3.h, Math.min(remR[g3.id], 24), capVol != null ? capVol * 1e6 - vR : null, 0)
               .filter(function (p) { return PackLib.isSupported(p, r.boxes); });
             if (!plR.length) continue;
