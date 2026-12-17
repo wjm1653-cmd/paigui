@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1217.1">
+<html lang="zh-CN" data-ver="2026.1217.2">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -333,13 +333,17 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
         <label>高<input type="number" id="dimH" value="265" min="50" max="400"></label>
       </div>
       <div class="dim-row" style="margin-top:8px">
-        <label style="flex:2">📦 单柜体积上限(m³)<input type="number" id="capVol" value="69.5" min="1" max="200" step="0.1"></label>
+        <label style="flex:2">📦 单柜体积上限(m³)<span style="font-size:10px;color:var(--warn)">装载不超此方数</span><input type="number" id="capVol" value="69.5" min="1" max="200" step="0.1"></label>
         <label id="extraCapWrap" style="flex:2">➕ 加塞上限(单SKU每柜)<input type="number" id="extraCap" value="6" min="1" max="99" placeholder="不限"><span style="font-size:10px;color:var(--dim)">建议会显示能塞的最大箱数, 超过此数按此数建议; 填大=不限</span></label>
-        <label style="flex:2;margin-top:6px">🎯 装不下优先剩①<input type="text" id="sacSku1" placeholder="第1优先剩SKU" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
-        <label style="flex:2">🎯 优先剩②<input type="text" id="sacSku2" placeholder="第2优先(①不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
-        <label style="flex:2">🎯 优先剩③<input type="text" id="sacSku3" placeholder="第3优先(②不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
-        <label style="flex:1;color:var(--warn);justify-content:flex-end;font-size:11px">装载不超此方数</label>
       </div>
+      <details style="margin-top:8px;font-size:12px;color:var(--dim)">
+        <summary style="cursor:pointer;user-select:none">🎯 装不下优先剩(不常用,点开)</summary>
+        <div class="dim-row" style="margin-top:6px">
+          <label style="flex:2">优先剩①<input type="text" id="sacSku1" placeholder="第1优先剩SKU" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
+          <label style="flex:2">优先剩②<input type="text" id="sacSku2" placeholder="第2优先(①不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
+          <label style="flex:2">优先剩③<input type="text" id="sacSku3" placeholder="第3优先(②不够再剩)" style="background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px"></label>
+        </div>
+      </details>
     </div>
 
     <div class="step" id="step4">
@@ -352,6 +356,8 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
         <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:8px">柜数
           <input type="number" id="numCt" min="1" max="20" style="width:70px;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12px" placeholder="自动">
           <span style="font-size:11px">不填=自动</span></label>
+        <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
+          <input type="checkbox" id="chkConc" checked style="accent-color:#4a7dff"> 同一个SKU尽量装同一个柜<span style="font-size:11px">(勾=整组集中不拆散,利用率可能略降; 不勾=允许拆散填缝提利用率)</span></label>
         <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
           <input type="checkbox" id="tripletMode" style="accent-color:#4a7dff"> 每3柜完全一致<span style="font-size:11px">(临时需求,柜数须为3的倍数;SKU和数量都一致;除3余数箱进未装;B24139/B25015尽量集中第1组;约需几分钟)</span></label>
       </div>
@@ -3671,7 +3677,285 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     return { containers: containers, unplaced: unplaced };
   }
 
+  /* 顶面扫描填充: 遍历网格找"共面顶面支撑>=85%"的落位(fitPlacements只试自由块角点, 会漏掉共面对位) */
+  function scanTopFillIn(container, boxes, pool, capM3, step) {
+    var L = container.L, W = container.W, H = container.H;
+    var placed = {};
+    boxes.forEach(function (b) { placed[b.g] = (placed[b.g] || 0) + 1; });
+    var n = 0;
+    var poolS = pool.slice().sort(function (a, b) { return a.l * a.w * a.h - b.l * b.w * b.h; });
+    for (var pi = 0; pi < poolS.length; pi++) {
+      var g = poolS[pi];
+      var dims = [], seenD = {};
+      [[g.l, g.w, g.h], [g.w, g.l, g.h], [g.l, g.h, g.w], [g.h, g.l, g.w], [g.w, g.h, g.l], [g.h, g.w, g.l]].forEach(function (d) {
+        var k = d.join('|');
+        if (!seenD[k]) { seenD[k] = 1; dims.push(d); }
+      });
+      var blocked = {};
+      var guard = 0;
+      while (g.qty - (placed[g.id] || 0) > 0 && guard++ < 400) {
+        var best = null;
+        for (var di = 0; di < dims.length; di++) {
+          var dl = dims[di][0], dw = dims[di][1], dh = dims[di][2];
+          for (var x = 0; x + dl <= L + 0.5; x += step) {
+            for (var y = 0; y + dw <= W + 0.5; y += step) {
+              var bk = x + '|' + y + '|' + di;
+              if (blocked[bk]) continue;
+              var under = [];
+              for (var q = 0; q < boxes.length; q++) {
+                var o = boxes[q];
+                if (x < o.x + o.l - 0.5 && x + dl > o.x + 0.5 && y < o.y + o.w - 0.5 && y + dw > o.y + 0.5) under.push(o);
+              }
+              var tops = [0];
+              under.forEach(function (o2) { if (tops.indexOf(o2.z + o2.h) < 0) tops.push(o2.z + o2.h); });
+              tops.sort(function (a2, b2) { return b2 - a2; });
+              for (var ti = 0; ti < tops.length; ti++) {
+                var t = tops[ti];
+                if (t + dh > H + 0.5) continue;
+                var clash = false;
+                for (var q2 = 0; q2 < under.length && !clash; q2++) { var o3 = under[q2]; if (o3.z < t + dh - 0.5 && o3.z + o3.h > t + 0.5) clash = true; }
+                if (clash) continue;
+                var cov = 0;
+                if (t <= 0.15) cov = dl * dw;
+                else for (var q3 = 0; q3 < under.length; q3++) {
+                  var o4 = under[q3];
+                  if (Math.abs(o4.z + o4.h - t) > 0.15) continue;
+                  var ox = Math.max(0, Math.min(x + dl, o4.x + o4.l) - Math.max(x, o4.x));
+                  var oy = Math.max(0, Math.min(y + dw, o4.y + o4.w) - Math.max(y, o4.y));
+                  cov += ox * oy;
+                }
+                if (cov < 0.85 * dl * dw) continue;
+                if (!best || t > best.t + 0.01 || (Math.abs(t - best.t) <= 0.01 && x > best.x)) best = { x: x, y: y, t: t, d: dims[di], di: di };
+                break;
+              }
+            }
+          }
+        }
+        if (!best) break;
+        var nb = { x: best.x, y: best.y, z: Math.round(best.t * 10) / 10, l: best.d[0], w: best.d[1], h: best.d[2], g: g.id };
+        if (!isSupported(nb, boxes)) { blocked[best.x + '|' + best.y + '|' + best.di] = 1; continue; }
+        var usedV = 0;
+        boxes.forEach(function (b2) { usedV += b2.l * b2.w * b2.h; });
+        if (usedV + nb.l * nb.w * nb.h > capM3 * 1e6 + 1e4) break;
+        boxes.push(nb);
+        placed[g.id] = (placed[g.id] || 0) + 1;
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /* 同SKU整组集中: 2柜DFS找前3个平衡二分逐个试(每柜走完整满排管线), >=3柜贪心LPT;
+     余箱先穷尽自己柜的救援/回填/顶扫, 仍不行才允许跨柜(拆散) */
+  function packConcentrate(container, groups, maxContainers, opts) {
+    var capM3 = opts && opts.volumeCap != null ? opts.volumeCap : container.L * container.W * container.H / 1e6;
+    var volG2 = function (g) { return g.l * g.w * g.h * g.qty / 1e6; };
+    var total2 = groups.reduce(function (s, g) { return s + volG2(g); }, 0);
+    var K = Math.max(1, Math.min(maxContainers || 10, Math.ceil(total2 / capM3 - 1e-9) || 1));
+    var bigG = groups.filter(function (g) { return volG2(g) > capM3 + 1e-9; });
+    var normG = groups.filter(function (g) { return volG2(g) <= capM3 + 1e-9; });
+    var parts = [];
+    if (K === 2 && normG.length <= 22) {
+      var vols2 = normG.map(volG2);
+      var all2 = [];
+      (function dfs2(ix, a, b, ch) {
+        if (ix === normG.length) {
+          if (a <= capM3 + 1e-9 && b <= capM3 + 1e-9) all2.push({ d: Math.abs(a - b), ch: ch.slice() });
+          return;
+        }
+        if (a + vols2[ix] <= capM3 + 1e-9) { ch.push(ix); dfs2(ix + 1, a + vols2[ix], b, ch); ch.pop(); }
+        if (b + vols2[ix] <= capM3 + 1e-9) dfs2(ix + 1, a, b + vols2[ix], ch);
+      })(0, 0, 0, []);
+      all2.sort(function (a, b) { return a.d - b.d; });
+      var usable2 = all2.filter(function (p2) { return p2.d <= 1.6; });
+      var pick2 = [];
+      if (usable2.length <= 8) pick2 = usable2;
+      else for (var sIx = 0; sIx < 8; sIx++) pick2.push(usable2[Math.floor(sIx * (usable2.length - 1) / 7)]);
+      parts = pick2.map(function (p2) {
+        var setA2 = {};
+        p2.ch.forEach(function (ix) { setA2[ix] = 1; });
+        return [normG.filter(function (g, ix) { return setA2[ix]; }), normG.filter(function (g, ix) { return !setA2[ix]; })];
+      });
+    }
+    if (!parts.length) {
+      var byV = normG.slice().sort(function (a, b) { return volG2(b) - volG2(a); });
+      var bins0 = [], loads = [];
+      for (var i0 = 0; i0 < K; i0++) { bins0.push([]); loads.push(0); }
+      byV.forEach(function (g) {
+        var mi2 = 0;
+        loads.forEach(function (v, ix) { if (v < loads[mi2]) mi2 = ix; });
+        bins0[mi2].push(g); loads[mi2] += volG2(g);
+      });
+      parts = [bins0];
+    }
+    function fillBin(pool) {
+      var r = packContainerBest(container, pool, { volumeCap: capM3 });
+      var pc0 = {};
+      r.boxes.forEach(function (b) { pc0[b.g] = (pc0[b.g] || 0) + 1; });
+      var un0 = pool.reduce(function (s, g) { return s + Math.max(0, g.qty - (pc0[g.id] || 0)); }, 0);
+      if (un0 > 0 && un0 <= 40) {
+        var cands = pool.map(function (g) { return { g: g, miss: g.qty - (pc0[g.id] || 0) }; })
+          .filter(function (x) { return x.miss > 0; })
+          .sort(function (a, b) { return a.miss - b.miss; }).slice(0, 6);
+        var tR = Date.now();
+        cands.forEach(function (rc) {
+          if (Date.now() - tR > 8000) return;
+          try {
+            var r2 = packContainerBest(container, pool, { volumeCap: capM3, prioIds: [rc.g.id], prioFirst: true });
+            var p2c = {};
+            r2.boxes.forEach(function (b) { p2c[b.g] = (p2c[b.g] || 0) + 1; });
+            var un2 = pool.reduce(function (s, g) { return s + Math.max(0, g.qty - (p2c[g.id] || 0)); }, 0);
+            var v1 = 0, v2 = 0;
+            r.boxes.forEach(function (b) { v1 += b.l * b.w * b.h; });
+            r2.boxes.forEach(function (b) { v2 += b.l * b.w * b.h; });
+            if (un2 < un0 || (un2 === un0 && v2 > v1)) { r = r2; un0 = un2; }
+          } catch (e) { }
+        });
+      }
+      var gBk = 0;
+      while (gBk++ < 10) {
+        var placed2 = false;
+        var f2 = [{ x: 0, y: 0, z: 0, l: container.L, w: container.W, h: container.H }];
+        r.boxes.forEach(function (b) { f2 = clipFree(f2, [b]); });
+        var used2 = 0;
+        r.boxes.forEach(function (b) { used2 += b.l * b.w * b.h; });
+        var pcB = {};
+        r.boxes.forEach(function (b) { pcB[b.g] = (pcB[b.g] || 0) + 1; });
+        pool.forEach(function (g) {
+          var miss = g.qty - (pcB[g.id] || 0);
+          if (miss <= 0) return;
+          var room = capM3 * 1e6 - used2;
+          if (room < g.l * g.w * g.h) return;
+          var pl = fitPlacements(f2, g.l, g.w, g.h, Math.min(miss, 24), room, 0).filter(function (p) { return isSupported(p, r.boxes); });
+          if (!pl.length) return;
+          pl.forEach(function (p) { r.boxes.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g.id }); used2 += p.l * p.w * p.h; });
+          f2 = clipFree(f2, pl);
+          placed2 = true;
+        });
+        if (!placed2) break;
+      }
+      var pcS = {};
+      r.boxes.forEach(function (b) { pcS[b.g] = (pcS[b.g] || 0) + 1; });
+      if (pool.some(function (g) { return g.qty - (pcS[g.id] || 0) > 0; })) scanTopFillIn(container, r.boxes, pool, capM3, 5);
+      pcS = {};
+      r.boxes.forEach(function (b) { pcS[b.g] = (pcS[b.g] || 0) + 1; });
+      if (pool.some(function (g) { return g.qty - (pcS[g.id] || 0) > 0; })) scanTopFillIn(container, r.boxes, pool, capM3, 2);
+      for (var it = 0; it < 20; it++) {
+        var bad = r.boxes.filter(function (b) { return !isSupported(b, r.boxes); });
+        if (!bad.length) break;
+        r.boxes = r.boxes.filter(function (b) { return isSupported(b, r.boxes); });
+      }
+      return r;
+    }
+    // 阶段1: 快速试排(仅基础排柜)给每个候选切分打分, 体积超限的直接跳过
+    var scored = [];
+    parts.forEach(function (bins2) {
+      var va = bins2[0].reduce(function (t, g) { return t + volG2(g); }, 0);
+      var vb = bins2[1].reduce(function (t, g) { return t + volG2(g); }, 0);
+      if (va > capM3 - 0.15 || vb > capM3 - 0.15) return; // 顶到上限的切分基本排不下
+      var qs = 0;
+      try {
+        bins2.forEach(function (bn) {
+          var rq = packContainerBest(container, bn, { volumeCap: capM3 });
+          var pq = {};
+          rq.boxes.forEach(function (b) { pq[b.g] = (pq[b.g] || 0) + 1; });
+          bn.forEach(function (g) { qs += Math.max(0, g.qty - (pq[g.id] || 0)); });
+        });
+      } catch (e) { qs = 999; }
+      scored.push({ bins: bins2, q: qs, d: Math.abs(va - vb) });
+    });
+    if (!scored.length) { // 全部顶限: 退回原始候选直接全管线
+      parts.forEach(function (bins2) {
+        var va = bins2[0].reduce(function (t, g) { return t + volG2(g); }, 0);
+        var vb = bins2[1].reduce(function (t, g) { return t + volG2(g); }, 0);
+        scored.push({ bins: bins2, q: 0, d: Math.abs(va - vb) });
+      });
+    }
+    scored.sort(function (a, b) { return a.q - b.q || a.d - b.d; });
+    // 阶段2: 最优候选(快速分并列时取前2个)跑完整管线
+    var tryList = scored.length > 1 && scored[0].q === scored[1].q ? [scored[0], scored[1]] : [scored[0]];
+    var bestTry = null;
+    tryList.forEach(function (cand) {
+      var bins2 = cand.bins;
+      var containers = bins2.map(function (bn) { return fillBin(bn.concat(bigG)); });
+      var unT = 0;
+      containers.forEach(function (c) {
+        var pm = {};
+        c.boxes.forEach(function (b) { pm[b.g] = (pm[b.g] || 0) + 1; });
+        bins2.forEach(function (g) { unT += Math.max(0, g.qty - (pm[g.id] || 0)); });
+      });
+      if (!bestTry || unT < bestTry.un) bestTry = { containers: containers, un: unT, bins: bins2 };
+    });
+    var containers = bestTry.containers;
+    // 余箱兜底: 先自己柜(1cm细扫), 再别柜(允许拆散, 好过不装)
+    bestTry.bins.forEach(function (bn, ci) {
+      var pm = {};
+      containers[ci].boxes.forEach(function (b) { pm[b.g] = (pm[b.g] || 0) + 1; });
+      var missG = bn.filter(function (g) { return g.qty - (pm[g.id] || 0) > 0; });
+      if (missG.length) scanTopFillIn(container, containers[ci].boxes, missG, capM3, 1);
+    });
+    bestTry.bins.forEach(function (bn, ci) {
+      var pm = {};
+      containers[ci].boxes.forEach(function (b) { pm[b.g] = (pm[b.g] || 0) + 1; });
+      bn.forEach(function (g) {
+        var miss = g.qty - (pm[g.id] || 0);
+        if (miss <= 0) return;
+        for (var cj = 0; cj < containers.length && miss > 0; cj++) {
+          if (cj === ci) continue;
+          var movedAny = false;
+          for (var gd = 0; gd < 8 && miss > 0; gd++) {
+            var c2 = containers[cj];
+            var used2 = 0;
+            c2.boxes.forEach(function (b) { used2 += b.l * b.w * b.h; });
+            var room = capM3 * 1e6 - used2;
+            if (room < g.l * g.w * g.h) break;
+            var f = [{ x: 0, y: 0, z: 0, l: container.L, w: container.W, h: container.H }];
+            c2.boxes.forEach(function (b) { f = clipFree(f, [b]); });
+            var pl = fitPlacements(f, g.l, g.w, g.h, Math.min(miss, 24), room, 0).filter(function (p) { return isSupported(p, c2.boxes); });
+            if (!pl.length) break;
+            pl.forEach(function (p) { c2.boxes.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g.id }); miss--; movedAny = true; });
+          }
+          if (miss > 0 && movedAny === false && cj !== ci) {
+            scanTopFillIn(container, containers[cj].boxes, [{ id: g.id, l: g.l, w: g.w, h: g.h, qty: miss }], capM3, 2);
+            var pm2 = {};
+            containers[cj].boxes.forEach(function (b) { pm2[b.g] = (pm2[b.g] || 0) + 1; });
+            miss = g.qty - ((pm[g.id] || 0) + (pm2[g.id] || 0));
+          }
+        }
+      });
+    });
+    var unplaced = [];
+    groups.forEach(function (g) {
+      var placedN = 0;
+      containers.forEach(function (c) { c.boxes.forEach(function (b) { if (b.g === g.id) placedN++; }); });
+      if (g.qty - placedN > 0) unplaced.push({ id: g.id, qty: g.qty - placedN });
+    });
+    return { containers: containers, unplaced: unplaced };
+  }
+
   function packAll(container, groups, maxContainers, opts) {
+    if (opts && opts.concentrate && maxContainers > 1 && groups.length > 1) {
+      try {
+        var rCc = packConcentrate(container, groups, maxContainers, opts);
+        var unCc = rCc.unplaced.reduce(function (s, u) { return s + u.qty; }, 0);
+        var splitCc = 0;
+        var gidMapCc = {};
+        rCc.containers.forEach(function (c) {
+          var mCc = {};
+          c.boxes.forEach(function (b) { mCc[b.g] = 1; });
+          Object.keys(mCc).forEach(function (gk) { gidMapCc[gk] = (gidMapCc[gk] || 0) + 1; });
+        });
+        Object.keys(gidMapCc).forEach(function (gk) { if (gidMapCc[gk] > 1) splitCc++; });
+        if (typeof console !== 'undefined') console.log('[集中] 未装' + unCc + ' 跨柜SKU' + splitCc);
+        if (unCc === 0) return rCc;
+        var rNn = packAllInner(container, groups, maxContainers, opts);
+        var unNn = rNn.unplaced.reduce(function (s, u) { return s + u.qty; }, 0);
+        if (typeof console !== 'undefined') console.log('[普通] 未装' + unNn);
+        // 集中偏好: 跨柜SKU=0时, 允许比普通多剩≤2箱仍采用集中
+        if (unCc <= unNn || (splitCc === 0 && unCc <= unNn + 2)) return rCc;
+        return rNn;
+      } catch (e) { if (typeof console !== 'undefined') console.log('[集中]异常', e && e.message); }
+    }
     if (maxContainers > 1 && groups.length > 1) {
       var volOfP = function (c) { var v = 0; c.boxes.forEach(function (b) { v += b.l * b.w * b.h; }); return v / 1e6; };
       var ra = packAlloc(container, groups, maxContainers, opts);
@@ -4914,7 +5198,8 @@ function runPack() {
     }
     var multiCap = Math.min(parseFloat($('capVol').value) || 69.5, L * W * H / 1e6);
     var nCt = parseInt($('numCt') && $('numCt').value, 10) || 0;
-    var all = PackLib.packAll({ L: L, W: W, H: H }, poolG, nCt > 0 ? nCt : 10, { volumeCap: multiCap, prioIds: null });
+    var concEl = $('chkConc');
+    var all = PackLib.packAll({ L: L, W: W, H: H }, poolG, nCt > 0 ? nCt : 10, { volumeCap: multiCap, prioIds: null, concentrate: !!(concEl && concEl.checked) });
     return { containers: all.containers, unplaced: all.unplaced };
   };
   var result;
