@@ -3954,10 +3954,21 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     if (!anchorSpus || !anchorSpus.length) return [];
     var norm = anchorSpus.map(function (x) { return String(x).trim().toUpperCase(); }).filter(Boolean);
     if (!norm.length) return [];
+    // 清单里SPU/SKU都可能有(如L23217H-MGR是SKU): 组SPU + 组内子SKU 双维度匹配;
+    // 前缀后必须是非字母数字边界(如'-'), 防止B25015误命中B250152
+    function hitName(name) {
+      var nm = String(name || '').trim().toUpperCase();
+      if (!nm) return false;
+      return norm.some(function (a) {
+        if (nm === a) return true;
+        if (nm.indexOf(a) !== 0) return false;
+        var nx = nm.charAt(a.length);
+        return !/[A-Za-z0-9]/.test(nx);
+      });
+    }
     return groups.filter(function (g) {
-      var sp = String(g.spu || '').trim().toUpperCase();
-      if (!sp) return false;
-      return norm.some(function (a) { return sp === a || sp.indexOf(a) === 0 || a.indexOf(sp) === 0; });
+      if (hitName(g.spu)) return true;
+      return (g.skus || []).some(function (x) { return hitName(x.sku); });
     }).map(function (g) { return g.id; });
   }
   /* anchorPull: 把散在非主柜的锚组箱搬进主柜(只搬顶面无箱的, 搬不动保留) */
@@ -4646,6 +4657,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     detectColumns: detectColumns,
     parseItems: parseItems,
     isSupported: isSupported,
+    anchorIdsOf: anchorIdsOf,
     packStack: packStack,
     packColumns: packColumns,
     packCross: packCross,
