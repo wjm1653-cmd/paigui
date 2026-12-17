@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1217.2">
+<html lang="zh-CN" data-ver="2026.1217.3">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -358,6 +358,8 @@ table.dt .sku-list { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
           <span style="font-size:11px">不填=自动</span></label>
         <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
           <input type="checkbox" id="chkConc" checked style="accent-color:#4a7dff"> 同一个SKU尽量装同一个柜<span style="font-size:11px">(勾=整组集中不拆散,利用率可能略降; 不勾=允许拆散填缝提利用率)</span></label>
+        <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
+          <input type="checkbox" id="chkMutui" checked style="accent-color:#4a7dff"> 木腿SPU集中<span style="font-size:11px">(B24139/B25015/D25353/D25006/B25371等木腿类,尽量同一柜;清单内置)</span></label>
         <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer">
           <input type="checkbox" id="tripletMode" style="accent-color:#4a7dff"> 每3柜完全一致<span style="font-size:11px">(临时需求,柜数须为3的倍数;SKU和数量都一致;除3余数箱进未装;B24139/B25015尽量集中第1组;约需几分钟)</span></label>
       </div>
@@ -3753,9 +3755,23 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     var total2 = groups.reduce(function (s, g) { return s + volG2(g); }, 0);
     var K = Math.max(1, Math.min(maxContainers || 10, Math.ceil(total2 / capM3 - 1e-9) || 1));
     var bigG = groups.filter(function (g) { return volG2(g) > capM3 + 1e-9; });
-    var normG = groups.filter(function (g) { return volG2(g) <= capM3 + 1e-9; });
+    var anchorG = groups.filter(function (g) { return anchorIds.indexOf(g.id) >= 0; });
+    var normG = groups.filter(function (g) { return volG2(g) <= capM3 + 1e-9 && anchorIds.indexOf(g.id) < 0; });
     var parts = [];
-    if (K === 2 && normG.length <= 22) {
+    if (anchorG.length) {
+      // 锚组固定柜1: 剩余组贪心分到各柜
+      var binsA = [];
+      var loadsA = [];
+      for (var iA = 0; iA < K; iA++) { binsA.push([]); loadsA.push(0); }
+      binsA[0] = anchorG.slice();
+      loadsA[0] = anchorG.reduce(function (t, g) { return t + volG2(g); }, 0);
+      normG.slice().sort(function (a, b) { return volG2(b) - volG2(a); }).forEach(function (g) {
+        var miA = 0;
+        loadsA.forEach(function (v, ix) { if (v < loadsA[miA]) miA = ix; });
+        binsA[miA].push(g); loadsA[miA] += volG2(g);
+      });
+      parts = [binsA];
+    } else if (K === 2 && normG.length <= 22) {
       var vols2 = normG.map(volG2);
       var all2 = [];
       (function dfs2(ix, a, b, ch) {
@@ -3933,7 +3949,90 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     return { containers: containers, unplaced: unplaced };
   }
 
+  /* 锚组工具: 解析"优先集中SPU"清单, 匹配组(精确/前缀) */
+  function anchorIdsOf(groups, anchorSpus) {
+    if (!anchorSpus || !anchorSpus.length) return [];
+    var norm = anchorSpus.map(function (x) { return String(x).trim().toUpperCase(); }).filter(Boolean);
+    if (!norm.length) return [];
+    // 清单里SPU/SKU都可能有(如L23217H-MGR是SKU): 组SPU + 组内子SKU 双维度匹配;
+    // 前缀后必须是非字母数字边界(如'-'), 防止B25015误命中B250152
+    function hitName(name) {
+      var nm = String(name || '').trim().toUpperCase();
+      if (!nm) return false;
+      return norm.some(function (a) {
+        if (nm === a) return true;
+        if (nm.indexOf(a) !== 0) return false;
+        var nx = nm.charAt(a.length);
+        return !/[A-Za-z0-9]/.test(nx);
+      });
+    }
+    return groups.filter(function (g) {
+      if (hitName(g.spu)) return true;
+      return (g.skus || []).some(function (x) { return hitName(x.sku); });
+    }).map(function (g) { return g.id; });
+  }
+  /* anchorPull: 把散在非主柜的锚组箱搬进主柜(只搬顶面无箱的, 搬不动保留) */
+  function anchorPull(container, res, capM3, anchorIds) {
+    if (!anchorIds.length || res.containers.length < 2) return 0;
+    var L = container.L, W = container.W, H = container.H;
+    var volC = function (c) { var v = 0; c.boxes.forEach(function (b) { v += b.l * b.w * b.h; }); return v / 1e6; };
+    var cnt = res.containers.map(function (c) { var n = 0; c.boxes.forEach(function (b) { if (anchorIds.indexOf(b.g) >= 0) n++; }); return n; });
+    var main = 0;
+    cnt.forEach(function (v, i) { if (v > cnt[main]) main = i; });
+    var movedN = 0;
+    for (var ci = 0; ci < res.containers.length; ci++) {
+      if (ci === main) continue;
+      var c = res.containers[ci];
+      var moved = true, guard = 0;
+      while (moved && guard++ < 80) {
+        moved = false;
+        var cand = c.boxes.filter(function (b) { return anchorIds.indexOf(b.g) >= 0; })
+          .sort(function (a, b) { return a.l * a.w * a.h - b.l * b.w * b.h; });
+        for (var t1 = 0; t1 < cand.length; t1++) {
+          var bT = cand[t1];
+          var blocked = c.boxes.some(function (o) {
+            return o !== bT && o.z >= bT.z + bT.h - 0.5 && o.z < bT.z + bT.h + 0.5 &&
+              o.x < bT.x + bT.l - 0.5 && o.x + o.l > bT.x + 0.5 && o.y < bT.y + bT.w - 0.5 && o.y + o.w > bT.y + 0.5;
+          });
+          if (blocked) continue;
+          var mc = res.containers[main];
+          var volB = bT.l * bT.w * bT.h;
+          if (volC(mc) + volB / 1e6 > capM3 + 0.001) continue;
+          var fM = [{ x: 0, y: 0, z: 0, l: L, w: W, h: H }];
+          mc.boxes.forEach(function (b) { fM = clipFree(fM, [b]); });
+          var plM = fitPlacements(fM, bT.l, bT.w, bT.h, 1, capM3 * 1e6 - volC(mc) * 1e6, 0)
+            .filter(function (p) { return isSupported(p, mc.boxes); });
+          if (!plM.length) continue;
+          mc.boxes.push({ x: plM[0].x, y: plM[0].y, z: plM[0].z, l: bT.l, w: bT.w, h: bT.h, g: bT.g });
+          c.boxes.splice(c.boxes.indexOf(bT), 1);
+          moved = true; movedN++;
+        }
+      }
+    }
+    return movedN;
+  }
+  /* 主柜锚组占比: 越接近1越集中 */
+  function anchorScore(res, anchorIds) {
+    var per = {};
+    var tot = 0;
+    res.containers.forEach(function (c) {
+      c.boxes.forEach(function (b) {
+        if (anchorIds.indexOf(b.g) < 0) return;
+        tot++;
+        per[b.g] = (per[b.g] || 0);
+      });
+    });
+    var bestC = 0;
+    res.containers.forEach(function (c) {
+      var n = 0;
+      c.boxes.forEach(function (b) { if (anchorIds.indexOf(b.g) >= 0) n++; });
+      if (n > bestC) bestC = n;
+    });
+    return tot === 0 ? 1 : bestC / tot;
+  }
+
   function packAll(container, groups, maxContainers, opts) {
+    var anchorIds = anchorIdsOf(groups, opts && opts.anchorSpus);
     if (opts && opts.concentrate && maxContainers > 1 && groups.length > 1) {
       try {
         var rCc = packConcentrate(container, groups, maxContainers, opts);
@@ -3971,9 +4070,40 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         r.containers.forEach(function (c) { var m2 = {}; c.boxes.forEach(function (b) { m2[b.g] = 1; }); gSum += Object.keys(m2).length; });
         return un * 1000 + 0.5 * (vs.length ? Math.max.apply(null, vs) - Math.min.apply(null, vs) : 0) + 0.6 * (gSum / Math.max(r.containers.length, 1)); // 剩余>极差>SKU集中度
       }
+      var capM3p = opts && opts.volumeCap != null ? opts.volumeCap : container.L * container.W * container.H / 1e6;
       var bestR2 = sc(ra) <= sc(rb) ? ra : rb;
       if (sc(rc) < sc(bestR2)) bestR2 = rc;
       if (rd && sc(rd) < sc(bestR2)) bestR2 = rd;
+      if (anchorIds.length) {
+        // 集中清单需求: ①候选=锚组prioFirst装柜1+剩余组分其余柜 ②现有最优各跑anchorPull, 按(主柜占比, sc)选优
+        try {
+          var r0 = packContainerBest(container, groups, { volumeCap: capM3p, prioIds: anchorIds, prioFirst: true });
+          var pl0 = {};
+          r0.boxes.forEach(function (b) { pl0[b.g] = (pl0[b.g] || 0) + 1; });
+          var restG = [];
+          groups.forEach(function (g) {
+            var miss = g.qty - (pl0[g.id] || 0);
+            if (miss > 0) { var g2 = Object.assign({}, g, { qty: miss }); restG.push(g2); }
+          });
+          if (restG.length && maxContainers > 1) {
+            var restRes = packAllInner(container, restG, maxContainers - 1, opts);
+            var candA = { containers: [r0].concat(restRes.containers), unplaced: restRes.unplaced.filter(function (u) { return u.qty > 0; }) };
+            anchorPull(container, candA, capM3p, anchorIds);
+            anchorPull(container, bestR2, capM3p, anchorIds);
+            var sA = anchorScore(candA, anchorIds), sB = anchorScore(bestR2, anchorIds);
+            var scA = sc(candA), scB = sc(bestR2);
+            if (sA > sB + 0.02 || (Math.abs(sA - sB) <= 0.02 && scA < scB)) bestR2 = candA;
+          } else {
+            var candB = { containers: [r0], unplaced: groups.map(function (g) {
+              var miss = g.qty - (pl0[g.id] || 0);
+              return miss > 0 ? { id: g.id, qty: miss } : null;
+            }).filter(Boolean) };
+            anchorPull(container, candB, capM3p, anchorIds);
+            var sA2 = anchorScore(candB, anchorIds), sB2 = anchorScore(bestR2, anchorIds);
+            if (sA2 > sB2 + 0.02 || (Math.abs(sA2 - sB2) <= 0.02 && sc(candB) < sc(bestR2))) bestR2 = candB;
+          }
+        } catch (e) { }
+      }
       try { swapBalancePass(container, groups, bestR2.containers, (opts && opts.volumeCap != null ? opts.volumeCap : container.L * container.W * container.H / 1e6)); } catch (e) { }
       try { mergeFragmentsPass(container, groups, bestR2.containers, (opts && opts.volumeCap != null ? opts.volumeCap : container.L * container.W * container.H / 1e6)); } catch (e) { }
       try { stripSmallFragments(container, groups, bestR2); } catch (e) { }
@@ -4527,6 +4657,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     detectColumns: detectColumns,
     parseItems: parseItems,
     isSupported: isSupported,
+    anchorIdsOf: anchorIdsOf,
     packStack: packStack,
     packColumns: packColumns,
     packCross: packCross,
@@ -5199,7 +5330,9 @@ function runPack() {
     var multiCap = Math.min(parseFloat($('capVol').value) || 69.5, L * W * H / 1e6);
     var nCt = parseInt($('numCt') && $('numCt').value, 10) || 0;
     var concEl = $('chkConc');
-    var all = PackLib.packAll({ L: L, W: W, H: H }, poolG, nCt > 0 ? nCt : 10, { volumeCap: multiCap, prioIds: null, concentrate: !!(concEl && concEl.checked) });
+    var mutuiEl = $('chkMutui');
+    var MUTUI_SPUS = ['B24139', 'L23217H-MGR', 'B25015', 'D25353', 'D25006', 'B25371', 'B25054', 'D25156', 'L25104', 'L25001', 'B25146', 'B25181', 'B24175', 'B25052'];
+    var all = PackLib.packAll({ L: L, W: W, H: H }, poolG, nCt > 0 ? nCt : 10, { volumeCap: multiCap, prioIds: null, concentrate: !!(concEl && concEl.checked), anchorSpus: mutuiEl && mutuiEl.checked ? MUTUI_SPUS : [] });
     return { containers: all.containers, unplaced: all.unplaced };
   };
   var result;
