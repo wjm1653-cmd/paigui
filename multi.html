@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1210.7">
+<html lang="zh-CN" data-ver="2026.1217.1">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6674,7 +6674,9 @@ $('btnZoomOut').addEventListener('click', function () { V.zoom(1.28); });
 /* ================= 模式切换 ================= */
 document.querySelectorAll('input[name=mode]').forEach(function (r) {
   r.addEventListener('change', function () {
-    S.mode = document.querySelector('input[name=mode]:checked').value;
+    var _ck = document.querySelector('input[name=mode]:checked');
+    if (!_ck) return; // 无选中瞬间(锁定脚本初始化): 忽略, 不报错
+    S.mode = _ck.value;
     $('ctWrap').hidden = S.mode !== 'multi';
     var _ecw = $('extraCapWrap'); if (_ecw) _ecw.hidden = S.mode !== 'multi'; // 加塞上限仅多柜显示
   });
@@ -7211,11 +7213,14 @@ init();
 (function () {
   function apply() {
     var rs = document.querySelectorAll('input[name=mode]');
+    var target = null;
     for (var i = 0; i < rs.length; i++) {
-      var r = rs[i];
-      r.checked = (r.value === 'multi');
+      rs[i].checked = (rs[i].value === 'multi');
+      if (rs[i].checked) target = rs[i];
+    }
+    if (target) { // 只对选中的目标派发一次change(逐个派发会在"无选中"瞬间触发null错误)
       var ev = document.createEvent('HTMLEvents'); ev.initEvent('change', true, false);
-      r.dispatchEvent(ev);
+      target.dispatchEvent(ev);
     }
     var ls = document.querySelectorAll('.mode-opt');
     for (var j = 0; j < ls.length; j++) {
