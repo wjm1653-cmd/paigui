@@ -5784,8 +5784,8 @@ function runPack() {
         if (rem <= 0) break;
       }
     });
-    // 同箱规SKU均分剩余: 箱规(l,w,h)相同的组若总量有缺, 缺箱按订单数比例摊到各家(如三家各剩4),
-    // 箱子规格相同直接互换标签, 几何不动
+    // 同箱规SKU均分剩余: 箱规(l,w,h)相同的组若总缺箱>4, 缺箱按订单数比例摊到各家(如三家各剩4),
+    // 箱子规格相同直接互换标签, 几何不动; 剩≤4箱不触发
     (function evenSplit() {
       try {
         var fam = {};
@@ -5808,6 +5808,7 @@ function runPack() {
           });
           var miss = totQty - totPlaced;
           if (miss <= 0 || miss >= totQty) return;
+          if (miss <= 4) return; // 剩≤4箱: 不值得拆分, 按原结果剩
           // 缺箱按qty比例分配(大组多摊, 余数给量大的)
           var target = {}, assigned = 0;
           var sortedG = gs.slice().sort(function (a, b) { return b.qty - a.qty; });
