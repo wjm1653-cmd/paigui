@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.5">
+<html lang="zh-CN" data-ver="2026.1218.7">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5908,11 +5908,13 @@ function processResult() {
         var volRoom = capCm3 != null ? capCm3 - usedVol : null;
         var suggN = {};
         var seq3 = [];
+        var replay3 = []; // 精确落位序列: 执行时按此原样放(所见即所得, 不重新找位)
+        var simBoxes = c.boxes.slice(); // 已接受的加塞箱累积(跨组): 后续组的支撑/扫描都要看得见, 否则多组挤同一点
         for (var round2 = 0; round2 < 4; round2++) {
           var added2 = false;
           pool3.slice().sort(ofn).forEach(function (g) {
             var plAll = PackLib.fitPlacements(sharedFree, g.l, g.w, g.h, 60, volRoom);
-            var ghost = c.boxes.slice(); // 逐箱落位: 支撑认原有+本批, 可摞高
+            var ghost = simBoxes.slice(); // 逐箱落位: 支撑认原有+已接受加塞箱, 可摞高
             var plS = [];
             plAll.forEach(function (p) {
               if (PackLib.isSupported(p, ghost)) {
@@ -5947,6 +5949,10 @@ function processResult() {
             if (exN0 <= 2 && plS.length <= 5 && suggN[g.id] == null) return; // ≤2箱视为没有, ≤5箱零散建议不显示
             if (volRoom != null) volRoom -= plS.length * g.l * g.w * g.h;
             sharedFree = PackLib.clipFree(sharedFree, plS);
+            plS.forEach(function (p3r) {
+              replay3.push({ gid: g.id, b: { x: p3r.x, y: p3r.y, z: p3r.z, l: p3r.l, w: p3r.w, h: p3r.h } });
+              simBoxes.push({ x: p3r.x, y: p3r.y, z: p3r.z, l: p3r.l, w: p3r.w, h: p3r.h, g: g.id });
+            });
             if (!suggN[g.id]) seq3.push(g.id);
             suggN[g.id] = (suggN[g.id] || 0) + plS.length;
             added2 = true;
@@ -5960,9 +5966,10 @@ function processResult() {
           tn3 += suggN[gid3];
         });
         if (!best3 || tv3 > best3.tv + 1e-9 || (Math.abs(tv3 - best3.tv) < 1e-9 && tn3 > best3.tn)) {
-          best3 = { suggN: suggN, tv: tv3, tn: tn3, seq: seq3 };
+          best3 = { suggN: suggN, tv: tv3, tn: tn3, seq: seq3, replay: replay3 };
         }
       });
+      c.suggestReplay = best3.replay || []; // 执行序列(与建议列表同源)
       best3.seq.forEach(function (gid2) { // 按获胜顺序的先后执行, 保证所见即所得
         var g2b = S.groups[gid2];
         var prevCk = (c.suggestChecks && c.suggestChecks[gid2] != null) ? c.suggestChecks[gid2] : true; // 重算保持上次勾选
@@ -6028,9 +6035,11 @@ function stuffExtras() {
   if (c.suggestExtra.every(function (se) { return se.ck === false; })) return toast('未勾选任何加塞SKU,请在"建议加塞"列表勾选', true);
 
   function placeAndClip(gid, g, want) {
-    var plAll = PackLib.fitPlacements(c.freeBoxes, g.l, g.w, g.h, want, capCm3 != null ? capCm3 - usedVol : null);
+    // 多取5倍候选→过滤支撑→截到want: 与建议测算同口径(先截后滤会丢掉排在前面的不合规位, 导致实际加的比建议少)
+    var plAll = PackLib.fitPlacements(c.freeBoxes, g.l, g.w, g.h, Math.max(want * 5, 30), capCm3 != null ? capCm3 - usedVol : null);
     var pl = [];
     plAll.forEach(function (p) {
+      if (pl.length >= want) return;
       if (PackLib.isSupported(p, c.boxes)) { // 支撑: 原有箱+本批已放入的箱(可摞高)
         pl.push(p);
         c.boxes.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: gid, extra: true, sku: '(加塞)' });
@@ -6050,7 +6059,29 @@ function stuffExtras() {
     c.freeBoxes = PackLib.clipFree(c.freeBoxes, pl); // 逐SPU扣减空间, 互不重叠
     return pl.length;
   }
-  c.suggestExtra.forEach(function (se) {
+  if (c.suggestReplay && c.suggestReplay.length) {
+    // 精确回放: 按建议测算的落位序列原样放置(勾选过滤+支撑/重叠复核, 绝不悬空)
+    var ckMap = {};
+    c.suggestExtra.forEach(function (se) { ckMap[se.gid] = se.ck !== false; });
+    var placedReplay = [];
+    c.suggestReplay.forEach(function (it) {
+      if (!ckMap[it.gid]) return;
+      var b = it.b;
+      var clash = c.boxes.some(function (o) {
+        return b.x < o.x + o.l - 0.5 && b.x + b.l > o.x + 0.5 && b.y < o.y + o.w - 0.5 && b.y + b.w > o.y + 0.5 && b.z < o.z + o.h - 0.5 && b.z + b.h > o.z + 0.5;
+      });
+      if (clash || !PackLib.isSupported(b, c.boxes)) return;
+      c.boxes.push({ x: b.x, y: b.y, z: b.z, l: b.l, w: b.w, h: b.h, g: it.gid, extra: true, sku: '(加塞)' });
+      usedVol += b.l * b.w * b.h;
+      placedReplay.push(b);
+    });
+    if (placedReplay.length) c.freeBoxes = PackLib.clipFree(c.freeBoxes, placedReplay);
+    var cntR = {};
+    placedReplay.forEach(function (b2) { cntR[b2.g] = (cntR[b2.g] || 0) + 1; });
+    Object.keys(cntR).map(Number).forEach(function (gid2) {
+      extraList.push(S.groups[gid2].spu + '×' + cntR[gid2] + '箱');
+    });
+  } else c.suggestExtra.forEach(function (se) {
     if (se.ck === false) return; // 未勾选的SKU不加
     var g = S.groups[se.gid];
     var nn = placeAndClip(se.gid, g, se.n);
