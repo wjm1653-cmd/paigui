@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.2">
+<html lang="zh-CN" data-ver="2026.1218.3">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5387,6 +5387,33 @@ function runPack() {
           if (!placedR) break;
         }
       }
+      // 顶面扫描兜底: 自由块角点会漏掉"共面柱缝"(如50宽竖缝被切成46+碎块, 底箱上方能摞但角点法找不到)
+      try {
+        if (PackLib.scanPlacements) {
+          var scanT0 = Date.now();
+          var remS = {};
+          poolG.forEach(function (g) { remS[g.id] = g.qty; });
+          r.boxes.forEach(function (b) { remS[b.g]--; });
+          var poolById = {};
+          poolG.forEach(function (g) { poolById[g.id] = g; });
+          var candS = Object.keys(remS).map(Number).filter(function (id) { return remS[id] > 0; })
+            .map(function (id) { return poolById[id]; }).filter(Boolean)
+            .sort(function (a, b) { return a.l * a.w * a.h - b.l * b.w * b.h; });
+          candS.forEach(function (g) {
+            if (Date.now() - scanT0 > 10000) return;
+            var miss = remS[g.id];
+            while (miss > 0 && Date.now() - scanT0 <= 10000) {
+              var usedS = 0;
+              r.boxes.forEach(function (b) { usedS += b.l * b.w * b.h; });
+              var roomS = capVol != null ? capVol * 1e6 - usedS : null;
+              if (roomS != null && roomS < g.l * g.w * g.h) break;
+              var plS2 = PackLib.scanPlacements(L, W, H, r.boxes, g.l, g.w, g.h, Math.min(miss, 12), roomS);
+              if (!plS2.length) break;
+              plS2.forEach(function (p) { r.boxes.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g.id }); miss--; });
+            }
+          });
+        }
+      } catch (e) { }
       return { containers: [r], unplaced: leftovers(S.groups, r) };
     }
     var multiCap = Math.min(parseFloat($('capVol').value) || 69.5, L * W * H / 1e6);
