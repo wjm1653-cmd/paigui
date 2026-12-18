@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.4">
+<html lang="zh-CN" data-ver="2026.1218.5">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6025,6 +6025,7 @@ function stuffExtras() {
   var capCm3 = S.capVol != null ? S.capVol * 1e6 : null;
   var usedVol = c.boxes.reduce(function (s, b) { return s + b.l * b.w * b.h; }, 0);
   var extraList = [];
+  if (c.suggestExtra.every(function (se) { return se.ck === false; })) return toast('未勾选任何加塞SKU,请在"建议加塞"列表勾选', true);
 
   function placeAndClip(gid, g, want) {
     var plAll = PackLib.fitPlacements(c.freeBoxes, g.l, g.w, g.h, want, capCm3 != null ? capCm3 - usedVol : null);
