@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.1">
+<html lang="zh-CN" data-ver="2026.1218.2">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5813,6 +5813,7 @@ function leftoversMulti(groups, assign) {
 
 /* 给每箱分配子SKU(同组内按顺序消耗) + 序号 */
 function processResult() {
+  var _scanT0 = Date.now(); // 建议顶扫兜底总预算
   S._skuSeq = {}; // 重置子SKU连续编号
   // 真实装柜顺序: 从柜子里头(x小)往柜门(x大), 由下往上堆 — 动画/装箱单/分享均按此顺序
   (S.result && S.result.containers || []).forEach(function (c) {
@@ -5859,6 +5860,7 @@ function processResult() {
     });
     c.suggestExtra = [];
     c.suggest = [];
+    var scannedG = {}; // 顶扫兜底标记: 每柜独立(否则柜1扫过的组到柜2就被跳过)
     if (c.freeBoxes && c.freeBoxes.length && PackLib.fitCount) {
       var capCm3 = S.capVol != null ? S.capVol * 1e6 : null;
       var usedVol = c.boxes.reduce(function (s, b) { return s + b.l * b.w * b.h; }, 0);
@@ -5887,12 +5889,13 @@ function processResult() {
                 ghost.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g.id });
               }
             });
-            if (!plS.length && round2 === 0 && !g._scanTried && PackLib.scanPlacements) {
-              // 角点找不到位 → 顶面扫描兜底(柱状竖缝等自由块盲区), 每组只扫一次防拖慢
-              g._scanTried = true;
-              var _ecS = $('extraCap');
-              var _ecSv = _ecS ? parseInt(_ecS.value, 10) : 0;
-              var wantS = _ecSv > 0 ? _ecSv : 60;
+            var _ecS0 = $('extraCap');
+            var _ecSv0 = _ecS0 ? parseInt(_ecS0.value, 10) : 0;
+            var capTotal = _ecSv0 > 0 ? _ecSv0 : 60;
+            if (plS.length < capTotal && !scannedG[g.id] && round2 === 0 && PackLib.scanPlacements && Date.now() - _scanT0 < 20000) {
+              // 角点找不到/找不满 → 顶面扫描兜底(柱状竖缝等自由块盲区); 每柜每组一次, 总预算20s防卡
+              scannedG[g.id] = 1;
+              var wantS = capTotal - plS.length;
               var plScan = PackLib.scanPlacements(S.cont.L, S.cont.W, S.cont.H, ghost, g.l, g.w, g.h, wantS, volRoom);
               plScan.forEach(function (p2s) {
                 plS.push(p2s);
