@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.3">
+<html lang="zh-CN" data-ver="2026.1218.4">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5388,21 +5388,24 @@ function runPack() {
         }
       }
       // 顶面扫描兜底: 自由块角点会漏掉"共面柱缝"(如50宽竖缝被切成46+碎块, 底箱上方能摞但角点法找不到)
+      // 预算3秒(超时跳过): 只在还有缺箱时才扫, 不拖慢正常排柜
       try {
         if (PackLib.scanPlacements) {
           var scanT0 = Date.now();
           var remS = {};
           poolG.forEach(function (g) { remS[g.id] = g.qty; });
           r.boxes.forEach(function (b) { remS[b.g]--; });
+          if (!Object.keys(remS).some(function (id) { return remS[id] > 0; })) remS = null;
           var poolById = {};
           poolG.forEach(function (g) { poolById[g.id] = g; });
+          if (!remS) throw { skip: 1 };
           var candS = Object.keys(remS).map(Number).filter(function (id) { return remS[id] > 0; })
             .map(function (id) { return poolById[id]; }).filter(Boolean)
             .sort(function (a, b) { return a.l * a.w * a.h - b.l * b.w * b.h; });
           candS.forEach(function (g) {
-            if (Date.now() - scanT0 > 10000) return;
+            if (!remS || Date.now() - scanT0 > 3000) return;
             var miss = remS[g.id];
-            while (miss > 0 && Date.now() - scanT0 <= 10000) {
+            while (miss > 0 && Date.now() - scanT0 <= 3000) {
               var usedS = 0;
               r.boxes.forEach(function (b) { usedS += b.l * b.w * b.h; });
               var roomS = capVol != null ? capVol * 1e6 - usedS : null;
@@ -5413,7 +5416,7 @@ function runPack() {
             }
           });
         }
-      } catch (e) { }
+      } catch (e) { if (!e || !e.skip) { } }
       return { containers: [r], unplaced: leftovers(S.groups, r) };
     }
     var multiCap = Math.min(parseFloat($('capVol').value) || 69.5, L * W * H / 1e6);
@@ -5887,6 +5890,7 @@ function processResult() {
     });
     c.suggestExtra = [];
     c.suggest = [];
+    if (!c.suggestChecks) c.suggestChecks = {}; // 按SKU勾选加塞(默认全勾, 重算保持)
     var scannedG = {}; // 顶扫兜底标记: 每柜独立(否则柜1扫过的组到柜2就被跳过)
     if (c.freeBoxes && c.freeBoxes.length && PackLib.fitCount) {
       var capCm3 = S.capVol != null ? S.capVol * 1e6 : null;
@@ -5919,10 +5923,10 @@ function processResult() {
             var _ecS0 = $('extraCap');
             var _ecSv0 = _ecS0 ? parseInt(_ecS0.value, 10) : 0;
             var capTotal = _ecSv0 > 0 ? _ecSv0 : 60;
-            if (plS.length < capTotal && !scannedG[g.id] && round2 === 0 && PackLib.scanPlacements && Date.now() - _scanT0 < 20000) {
-              // 角点找不到/找不满 → 顶面扫描兜底(柱状竖缝等自由块盲区); 每柜每组一次, 总预算20s防卡
+            if (!plS.length && !scannedG[g.id] && round2 === 0 && PackLib.scanPlacements && Date.now() - _scanT0 < 8000) {
+              // 角点完全找不到 → 顶面扫描兜底(柱状竖缝等自由块盲区); 每柜每组一次, 总预算8s防卡
               scannedG[g.id] = 1;
-              var wantS = capTotal - plS.length;
+              var wantS = capTotal;
               var plScan = PackLib.scanPlacements(S.cont.L, S.cont.W, S.cont.H, ghost, g.l, g.w, g.h, wantS, volRoom);
               plScan.forEach(function (p2s) {
                 plS.push(p2s);
@@ -5961,7 +5965,8 @@ function processResult() {
       });
       best3.seq.forEach(function (gid2) { // 按获胜顺序的先后执行, 保证所见即所得
         var g2b = S.groups[gid2];
-        c.suggestExtra.push({ spu: g2b.spu, gid: gid2, n: best3.suggN[gid2], l: g2b.l, w: g2b.w, h: g2b.h, vol: g2b.l * g2b.w * g2b.h });
+        var prevCk = (c.suggestChecks && c.suggestChecks[gid2] != null) ? c.suggestChecks[gid2] : true; // 重算保持上次勾选
+        c.suggestExtra.push({ spu: g2b.spu, gid: gid2, n: best3.suggN[gid2], l: g2b.l, w: g2b.w, h: g2b.h, vol: g2b.l * g2b.w * g2b.h, ck: prevCk });
       });
       // 保持联合计算顺序(大箱先), 执行时所见即所得
       c.suggest = c.suggestExtra;
@@ -5975,6 +5980,35 @@ function processResult() {
     .map(function (g) { return { id: g.id, spu: g.spu, skus: g.skus, l: g.l, w: g.w, h: g.h, qty: g.qty - (placedAll[g.id] || 0) }; });
 }
 
+/* 加塞建议按SKU勾选: 未勾的不参与"按建议加塞排进"; 已加塞状态下改勾选→先恢复原方案再按新勾选重加 */
+function toggleSuggestOne(el) {
+  var c = S.result.containers[S.curC];
+  if (!c || !c.suggestExtra) return;
+  var gid = Number(el.getAttribute('data-suggid'));
+  c.suggestExtra.forEach(function (se) { if (se.gid === gid) se.ck = el.checked; });
+  if (!c.suggestChecks) c.suggestChecks = {};
+  c.suggestChecks[gid] = el.checked;
+  if (c.nExtra && S.result._origAll) {
+    // 先恢复原方案(防止在已加塞状态上叠加), 再按新勾选重加
+    S.result.containers.forEach(function (cc, i) {
+      cc.boxes = S.result._origAll.boxes[i].slice();
+      cc.freeBoxes = S.result._origAll.freeBoxes[i];
+      cc.volumeUtil = S.result._origAll.util[i];
+      cc.usedLength = S.result._origAll.len[i];
+    });
+    processResult(); // 重建建议列表(保留勾选), nExtra归零
+    if (c.suggestExtra.some(function (se) { return se.ck !== false; })) {
+      stuffExtras(); // 内部自带刷新
+    } else {
+      S.result._origAll = null;
+      var ce = $('chkExtra'); if (ce) ce.checked = false;
+      buildViewer(); updateStats(); buildLegend(); buildDetail(); buildContainerTabs();
+      resetPlayback(); setShown(V.meshes.length); S.playing = false; $('btnPlay').textContent = '▶';
+      toast('已取消全部加塞,恢复原方案');
+    }
+  }
+}
+window.toggleSuggestOne = toggleSuggestOne;
 /* 加塞开关: 勾上=按建议把订单外的箱加塞进本柜空隙; 取消勾选=全部恢复 */
 function stuffExtras() {
   var c = S.result.containers[S.curC];
@@ -6016,6 +6050,7 @@ function stuffExtras() {
     return pl.length;
   }
   c.suggestExtra.forEach(function (se) {
+    if (se.ck === false) return; // 未勾选的SKU不加
     var g = S.groups[se.gid];
     var nn = placeAndClip(se.gid, g, se.n);
     if (nn) extraList.push(g.spu + '×' + nn + '箱');
@@ -6129,7 +6164,9 @@ function updateStats() {
   if ((c.suggest && c.suggest.length) || c.nExtra) {
     html += '<div class="stat-item" style="padding:0"><label class="extra-toggle' + (c.nExtra ? ' on' : '') + '">' +
       '<input type="checkbox" id="chkExtra" onchange="toggleExtras()" ' + (c.nExtra ? 'checked' : '') + '>⚡ 按建议加塞排进' + (c.nExtra ? '(已加塞' + c.nExtra + '箱·取消勾选恢复)' : '') + '</label>' +
-      (c.nExtra ? '' : '<div style="padding:2px 10px 8px;font-size:13px;line-height:1.9;color:var(--txt)"><b style="font-size:12px;color:var(--dim)">建议加塞:</b><br>' + c.suggestExtra.map(function (x) { return esc(x.spu) + ' <b style="color:var(--ok)">+' + x.n + '箱</b>'; }).join('<br>') + '</div>') + '</div>';
+      (c.nExtra ? '' : '<div style="padding:2px 10px 8px;font-size:13px;line-height:1.9;color:var(--txt)"><b style="font-size:12px;color:var(--dim)">建议加塞(勾选要加的):</b><br>' + c.suggestExtra.map(function (x) {
+        return '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" data-suggid="' + x.gid + '" ' + (x.ck === false ? '' : 'checked') + ' onchange="toggleSuggestOne(this)" style="accent-color:#4a7dff"><span>' + esc(x.spu) + ' <b style="color:var(--ok)">+' + x.n + '箱</b></span></label>';
+      }).join('') + '</div>') + '</div>';
   }
   html +=
     '<div class="stat-item"><div class="sl">体积利用率(柜' + (S.curC + 1) + ')</div><div class="sv">' + (c.volumeUtil * 100).toFixed(1) + '%<small> ' + fmt(vol) + '/' + fmt(cap) + ' m³</small></div><div class="util-bar"><div style="width:' + (c.volumeUtil * 100).toFixed(1) + '%"></div></div></div>' +
