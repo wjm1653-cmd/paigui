@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1217.3">
+<html lang="zh-CN" data-ver="2026.1218.1">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -3747,6 +3747,67 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     return n;
   }
 
+  /* 顶面扫描找位(只读): 修自由块角点盲区 — 柱状竖缝会被角切分拆成窄块(如50宽缝拆成46+碎),
+     fitPlacements只在整块里放箱就漏掉; 本函数按"共面顶面支撑>=85%"网格扫描, 返回合规落位(不改入参) */
+  function scanPlacements(L, W, H, boxesIn, l, w, h, maxN, volRoomCm3) {
+    var boxes = boxesIn.slice();
+    var out = [], vol = 0;
+    var dims = [], seen = {};
+    [[l, w, h], [w, l, h], [l, h, w], [h, l, w], [w, h, l], [h, w, l]].forEach(function (d) {
+      var k = d.join('|');
+      if (!seen[k]) { seen[k] = 1; dims.push(d); }
+    });
+    var blocked = {};
+    var guard = 0;
+    while (out.length < maxN && guard++ < 200) {
+      var best = null;
+      for (var di = 0; di < dims.length; di++) {
+        var dl = dims[di][0], dw = dims[di][1], dh = dims[di][2];
+        for (var x = 0; x + dl <= L + 0.5; x += 5) {
+          for (var y = 0; y + dw <= W + 0.5; y += 5) {
+            var bk = x + '|' + y + '|' + di;
+            if (blocked[bk]) continue;
+            var under = [];
+            for (var q = 0; q < boxes.length; q++) {
+              var o = boxes[q];
+              if (x < o.x + o.l - 0.5 && x + dl > o.x + 0.5 && y < o.y + o.w - 0.5 && y + dw > o.y + 0.5) under.push(o);
+            }
+            var tops = [0];
+            under.forEach(function (o2) { if (tops.indexOf(o2.z + o2.h) < 0) tops.push(o2.z + o2.h); });
+            tops.sort(function (a2, b2) { return b2 - a2; });
+            for (var ti = 0; ti < tops.length; ti++) {
+              var t = tops[ti];
+              if (t + dh > H + 0.5) continue;
+              var clash = false;
+              for (var q2 = 0; q2 < under.length && !clash; q2++) { var o3 = under[q2]; if (o3.z < t + dh - 0.5 && o3.z + o3.h > t + 0.5) clash = true; }
+              if (clash) continue;
+              var cov = 0;
+              if (t <= 0.15) cov = dl * dw;
+              else for (var q3 = 0; q3 < under.length; q3++) {
+                var o4 = under[q3];
+                if (Math.abs(o4.z + o4.h - t) > 0.15) continue;
+                var ox = Math.max(0, Math.min(x + dl, o4.x + o4.l) - Math.max(x, o4.x));
+                var oy = Math.max(0, Math.min(y + dw, o4.y + o4.w) - Math.max(y, o4.y));
+                cov += ox * oy;
+              }
+              if (cov < 0.85 * dl * dw) continue;
+              if (!best || t > best.t + 0.01 || (Math.abs(t - best.t) <= 0.01 && x > best.x)) best = { x: x, y: y, t: t, d: dims[di], di: di };
+              break;
+            }
+          }
+        }
+      }
+      if (!best) break;
+      var nb = { x: best.x, y: best.y, z: Math.round(best.t * 10) / 10, l: best.d[0], w: best.d[1], h: best.d[2] };
+      if (!isSupported(nb, boxes)) { blocked[best.x + '|' + best.y + '|' + best.di] = 1; continue; }
+      if (volRoomCm3 != null && vol + nb.l * nb.w * nb.h > volRoomCm3 + 1e4) break;
+      out.push(nb);
+      boxes.push(nb);
+      vol += nb.l * nb.w * nb.h;
+    }
+    return out;
+  }
+
   /* 同SKU整组集中: 2柜DFS找前3个平衡二分逐个试(每柜走完整满排管线), >=3柜贪心LPT;
      余箱先穷尽自己柜的救援/回填/顶扫, 仍不行才允许跨柜(拆散) */
   function packConcentrate(container, groups, maxContainers, opts) {
@@ -4658,6 +4719,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     parseItems: parseItems,
     isSupported: isSupported,
     anchorIdsOf: anchorIdsOf,
+    scanPlacements: scanPlacements,
     packStack: packStack,
     packColumns: packColumns,
     packCross: packCross,
@@ -5825,6 +5887,18 @@ function processResult() {
                 ghost.push({ x: p.x, y: p.y, z: p.z, l: p.l, w: p.w, h: p.h, g: g.id });
               }
             });
+            if (!plS.length && round2 === 0 && !g._scanTried && PackLib.scanPlacements) {
+              // 角点找不到位 → 顶面扫描兜底(柱状竖缝等自由块盲区), 每组只扫一次防拖慢
+              g._scanTried = true;
+              var _ecS = $('extraCap');
+              var _ecSv = _ecS ? parseInt(_ecS.value, 10) : 0;
+              var wantS = _ecSv > 0 ? _ecSv : 60;
+              var plScan = PackLib.scanPlacements(S.cont.L, S.cont.W, S.cont.H, ghost, g.l, g.w, g.h, wantS, volRoom);
+              plScan.forEach(function (p2s) {
+                plS.push(p2s);
+                ghost.push({ x: p2s.x, y: p2s.y, z: p2s.z, l: p2s.l, w: p2s.w, h: p2s.h, g: g.id });
+              });
+            }
             if (!plS.length) return;
             // 加塞上限(用户可填): 单SKU每柜最多建议箱数, 超出截断; 建议列表同时显示"最多可塞N箱"
             var exCapEl2 = $('extraCap');
@@ -5898,6 +5972,15 @@ function stuffExtras() {
         usedVol += p.l * p.w * p.h;
       }
     });
+    if (!pl.length && PackLib.scanPlacements) {
+      // 角点放不下 → 顶面扫描兜底(与建议测算同口径, 保证所见即所得)
+      var plScan2 = PackLib.scanPlacements(S.cont.L, S.cont.W, S.cont.H, c.boxes, g.l, g.w, g.h, want, capCm3 != null ? capCm3 - usedVol : null);
+      plScan2.forEach(function (p2s) {
+        pl.push(p2s);
+        c.boxes.push({ x: p2s.x, y: p2s.y, z: p2s.z, l: p2s.l, w: p2s.w, h: p2s.h, g: gid, extra: true, sku: '(加塞)' });
+        usedVol += p2s.l * p2s.w * p2s.h;
+      });
+    }
     if (!pl.length) return 0;
     c.freeBoxes = PackLib.clipFree(c.freeBoxes, pl); // 逐SPU扣减空间, 互不重叠
     return pl.length;
