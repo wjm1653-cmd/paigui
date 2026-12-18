@@ -6064,6 +6064,7 @@ function stuffExtras() {
     var ckMap = {};
     c.suggestExtra.forEach(function (se) { ckMap[se.gid] = se.ck !== false; });
     var placedReplay = [];
+    var cntR = {};
     c.suggestReplay.forEach(function (it) {
       if (!ckMap[it.gid]) return;
       var b = it.b;
@@ -6074,12 +6075,12 @@ function stuffExtras() {
       c.boxes.push({ x: b.x, y: b.y, z: b.z, l: b.l, w: b.w, h: b.h, g: it.gid, extra: true, sku: '(加塞)' });
       usedVol += b.l * b.w * b.h;
       placedReplay.push(b);
+      cntR[it.gid] = (cntR[it.gid] || 0) + 1;
     });
     if (placedReplay.length) c.freeBoxes = PackLib.clipFree(c.freeBoxes, placedReplay);
-    var cntR = {};
-    placedReplay.forEach(function (b2) { cntR[b2.g] = (cntR[b2.g] || 0) + 1; });
     Object.keys(cntR).map(Number).forEach(function (gid2) {
-      extraList.push(S.groups[gid2].spu + '×' + cntR[gid2] + '箱');
+      var gR2 = S.groups[gid2];
+      if (gR2) extraList.push(gR2.spu + '×' + cntR[gid2] + '箱');
     });
   } else c.suggestExtra.forEach(function (se) {
     if (se.ck === false) return; // 未勾选的SKU不加
