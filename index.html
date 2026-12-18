@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="2026.1218.8">
+<html lang="zh-CN" data-ver="2026.1218.9">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5784,6 +5784,54 @@ function runPack() {
         if (rem <= 0) break;
       }
     });
+    // 同箱规SKU均分剩余: 箱规(l,w,h)相同的组若总量有缺, 缺箱按订单数比例摊到各家(如三家各剩4),
+    // 箱子规格相同直接互换标签, 几何不动
+    (function evenSplit() {
+      try {
+        var fam = {};
+        S.groups.forEach(function (g) {
+          var k = g.l + '|' + g.w + '|' + g.h;
+          (fam[k] = fam[k] || []).push(g);
+        });
+        var relabeled = 0;
+        Object.keys(fam).forEach(function (k) {
+          var gs = fam[k];
+          if (gs.length < 2) return;
+          var totQty = 0, totPlaced = 0;
+          var placedBy = {};
+          var famIds = {};
+          gs.forEach(function (g) {
+            famIds[g.id] = 1;
+            var n = 0;
+            S.result.containers.forEach(function (c) { c.boxes.forEach(function (b) { if (b.g === g.id && !b.extra) n++; }); });
+            placedBy[g.id] = n; totQty += g.qty; totPlaced += n;
+          });
+          var miss = totQty - totPlaced;
+          if (miss <= 0 || miss >= totQty) return;
+          // 缺箱按qty比例分配(大组多摊, 余数给量大的)
+          var target = {}, assigned = 0;
+          var sortedG = gs.slice().sort(function (a, b) { return b.qty - a.qty; });
+          sortedG.forEach(function (g) { target[g.id] = Math.floor(miss * g.qty / totQty); assigned += target[g.id]; });
+          var ri = 0;
+          while (assigned < miss) { target[sortedG[ri % sortedG.length].id]++; assigned++; ri++; }
+          // 收集该家族全部非加塞箱, 按目标数重贴标签
+          var pool = [];
+          S.result.containers.forEach(function (c) {
+            c.boxes.forEach(function (b) { if (!b.extra && famIds[b.g]) pool.push(b); });
+          });
+          if (pool.length !== totPlaced) return;
+          var idx = 0;
+          sortedG.forEach(function (g) {
+            var want = g.qty - target[g.id];
+            for (var q2 = 0; q2 < want && idx < pool.length; q2++) { pool[idx].g = g.id; idx++; relabeled++; }
+          });
+        });
+        if (relabeled) {
+          placedNow = {};
+          S.result.containers.forEach(function (c) { c.boxes.forEach(function (b) { placedNow[b.g] = (placedNow[b.g] || 0) + 1; }); });
+        }
+      } catch (e) { }
+    })();
     // 更新未装清单
     S.result.unplaced = [];
     S.groups.forEach(function (g) {
